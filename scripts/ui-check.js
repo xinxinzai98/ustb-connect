@@ -5,7 +5,7 @@ async (page) => {
   const initial=await status();
   if(initial.platform==='darwin')verify(initial.ui.tray.size.width===16&&initial.ui.tray.scales.includes(2)&&initial.ui.tray.template,'Mac 菜单栏图标按 16 点和 Retina 双倍率模板加载');
   const idle=()=>page.waitForFunction(async()=>!(await window.bkql.invoke('status')).busy);
-  if((await status()).running){await page.locator('[data-page=overview]').click();await page.getByRole('button',{name:'停止模拟监测',exact:true}).click();}
+  if((await status()).running){await page.locator('[data-page=overview]').click();await page.locator('button[data-action=stop]').click();}
   await page.locator('[data-page=wifi]').click();
   await page.locator('#wifi-form [name=ssid]').fill('Friends Wi-Fi');
   await page.locator('#wifi-form [name=security]').selectOption('wpa2');
@@ -53,12 +53,12 @@ async (page) => {
   await page.locator('[data-page=overview]').click();
   const recoveryAfter=(await status()).time;
   await page.getByRole('combobox',{name:'选择模拟场景'}).selectOption('campusOffline');await idle();
-  await page.getByRole('button',{name:'启动模拟监测',exact:true}).click();
+  await page.locator('button[data-action=start]').click();
   await page.waitForFunction(async after=>{const s=await window.bkql.invoke('status');return !s.busy&&s.logs.some(x=>x.code==='recovered'&&x.time>=after&&x.detail.ipv6==='online')&&s.ipv4==='online'&&s.ipv6==='online';},recoveryAfter,{timeout:20000});
   checks.push('模拟校园注销后自动重新认证并独立核验 IPv6');
-  await page.getByRole('button',{name:'停止模拟监测',exact:true}).click();
+  await page.locator('button[data-action=stop]').click();
   verify((await status()).running===false,'暂停入口立即关闭自动监测');
-  await page.getByRole('button',{name:'启动模拟监测',exact:true}).click();
+  await page.locator('button[data-action=start]').click();
   await page.locator('[data-action=stop-all]').click();
   await page.waitForFunction(async()=>!(await window.bkql.invoke('status')).running);
   checks.push('停止全部监测入口可停止模拟监测');
@@ -69,7 +69,7 @@ async (page) => {
   verify((await status()).activeId===null&&(await page.locator('.metric-value').allTextContents()).every(x=>x.trim()==='—'),'身份变更后不显示旧账号余额');
   const beforeUnknown=(await status()).lastLoginAt;
   await page.getByRole('combobox',{name:'选择模拟场景'}).selectOption('authUnavailable');await idle();
-  await page.getByRole('button',{name:'启动模拟监测',exact:true}).click();await idle();
+  await page.locator('button[data-action=start]').click();await idle();
   verify((await status()).lastLoginAt===beforeUnknown,'认证未知且无拦截证据时不追加认证');
   await page.locator('[data-action=stop-all]').click();
   await page.getByRole('combobox',{name:'选择模拟场景'}).selectOption('healthy');await idle();
