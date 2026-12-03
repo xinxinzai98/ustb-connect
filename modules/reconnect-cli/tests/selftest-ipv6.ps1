@@ -142,7 +142,7 @@ try {
     Assert-Equal $script:HttpCalls.Count 1 'Do not discover an unrelated IPv6 source when caller supplied empty'
     Assert-Equal $script:HttpCalls[0].Body.Contains('v6ip=&') $true 'Explicit empty IPv6 remains empty in form'
 
-    $oldConfig = @{ Ssid='Example-Campus'; Interface='WLAN'; Profile='Example-Campus'; IntervalSeconds=30; FailureThreshold=3; LoginCooldownSeconds=300 }
+    $oldConfig = @{ Ssid='BKQL'; Interface='WLAN'; Profile='BKQL'; IntervalSeconds=30; FailureThreshold=3; LoginCooldownSeconds=300 }
     $oldConfig | ConvertTo-Json | Set-Content (Join-Path $script:DataDir 'config.json') -Encoding UTF8
     $loaded=Read-Settings
     Assert-Equal $loaded.FailureThreshold 3 'Load IPv4 threshold without IPv6 settings'
@@ -154,13 +154,11 @@ try {
     $loadedState=Read-State
     Assert-Equal $loadedState.Failures 2 'Preserve IPv4 failure state'
     Assert-Equal $loadedState.BlockedCredentialStamp 'retained' 'Retain existing credential rejection block'
-    $oldConfig.Ssid='Example-Alternate'
-    $oldConfig | ConvertTo-Json | Set-Content (Join-Path $script:DataDir 'config.json') -Encoding UTF8
-    Assert-Equal (Read-Settings).Ssid 'Example-Alternate' 'Use the explicitly configured SSID'
-    Assert-Equal (Test-ConfiguredSsid ('x' * 33)) $false 'Reject an oversized SSID'
-    Assert-Equal (Test-ConfiguredSsid "example`nnetwork") $false 'Reject control characters in SSID'
-    $oldConfig.Ssid=''
-    $oldConfig | ConvertTo-Json | Set-Content (Join-Path $script:DataDir 'config.json') -Encoding UTF8
-    Assert-Throws { Read-Settings } 'Missing SSID cannot enable automatic recovery'
+    Assert-Equal (Read-Settings).Ssid 'BKQL' 'Accept the exact campus SSID'
+    foreach ($ssid in @('Example-Alternate', 'bkql', 'BKQL ', '')) {
+        $oldConfig.Ssid = $ssid
+        $oldConfig | ConvertTo-Json | Set-Content (Join-Path $script:DataDir 'config.json') -Encoding UTF8
+        Assert-Throws { Read-Settings } 'Reject every SSID except exact BKQL'
+    }
     Write-Host ('PASS: ' + $script:Tests + ' IPv6 probe/source/config assertions; all external operations simulated.')
 } finally { Remove-Item $script:DataDir -Recurse -Force }

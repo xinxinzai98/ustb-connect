@@ -87,11 +87,11 @@ try {
     function Set-ProfileScope($Config,$Scope) { $script:ProfileScope=$Scope; $script:ChangedProfile=$Config.Profile }
     function Set-ProfileAuto($Config,$ConnectionMode) { $script:ProfileMode=$ConnectionMode; $script:ChangedProfile=$Config.Profile }
     function Get-ProfileSettings($Config) { return [pscustomobject]@{ Scope=$script:ProfileScope; ConnectionMode=$script:ProfileMode } }
-    $record = [pscustomobject]@{ InstallerSid='S-1-5-21-123'; Profile='Example-Campus'; Interface='WLAN'; Scope='current'; ConnectionMode='manual'; ChangedMode=$true; ChangedScope=$true }
+    $record = [pscustomobject]@{ InstallerSid='S-1-5-21-123'; Profile='BKQL'; Interface='WLAN'; Scope='current'; ConnectionMode='manual'; ChangedMode=$true; ChangedScope=$true }
     Restore-ProfileSettings $record
     Assert-Equal $script:ProfileScope 'current' 'Rollback restores original profile scope'
     Assert-Equal $script:ProfileMode 'manual' 'Rollback restores original auto-connect setting'
-    Assert-Equal $script:ChangedProfile 'Example-Campus' 'Rollback touches only selected BKQL profile'
+    Assert-Equal $script:ChangedProfile 'BKQL' 'Rollback touches only selected BKQL profile'
     $record.InstallerSid='S-1-5-21-OTHER'
     Assert-Throws { Restore-ProfileSettings $record } 'Do not move another users Wi-Fi profile into this account'
 
@@ -137,7 +137,7 @@ try {
         Copy-Item $script:RuntimeSource $path -Force
     }
     $configPath=Join-Path $script:DataDir 'config.json'
-    @{ Ssid='Example-Campus'; Interface='WLAN'; Profile='Example-Campus'; IntervalSeconds=30; FailureThreshold=3; LoginCooldownSeconds=300 } | ConvertTo-Json | Set-Content $configPath -Encoding UTF8
+    @{ Ssid='BKQL'; Interface='WLAN'; Profile='BKQL'; IntervalSeconds=30; FailureThreshold=3; LoginCooldownSeconds=300 } | ConvertTo-Json | Set-Content $configPath -Encoding UTF8
     $configHash=(Get-FileHash $configPath).Hash
     $credentialHash=(Get-FileHash (Get-CredentialPath)).Hash
     $statePath=Join-Path $script:DataDir 'state.json'
@@ -206,7 +206,7 @@ try {
     Assert-Throws { Start-Boot } 'Resume validates machine store before enabling task'
     Assert-Equal $script:EnableCalls 0 'Invalid store cannot be re-enabled'
     $script:AclProtected=$true
-    @{ Ssid='Example-Campus'; Interface='WLAN'; Profile='Example-Campus'; IntervalSeconds=30; FailureThreshold=3; LoginCooldownSeconds=300 } | ConvertTo-Json | Set-Content $configPath -Encoding UTF8
+    @{ Ssid='BKQL'; Interface='WLAN'; Profile='BKQL'; IntervalSeconds=30; FailureThreshold=3; LoginCooldownSeconds=300 } | ConvertTo-Json | Set-Content $configPath -Encoding UTF8
     Update-BootRuntime
     Assert-Equal $script:Registered.State 'Disabled' 'Updating a manually stopped task keeps it stopped'
     Assert-Equal $script:Enabled $false 'Update never silently enables a stopped task'

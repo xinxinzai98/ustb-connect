@@ -16,10 +16,10 @@
 
 ## 安装与升级
 
-1. 先在 Windows 连接实际目标 Wi-Fi，保存 Wi-Fi 密码并勾选自动连接。校园账号不是 Wi-Fi 密码。
+1. 先在 Windows 连接学校公共无线网 BKQL，保存 Wi-Fi 密码并勾选自动连接。校园账号不是 Wi-Fi 密码。
 2. 完整解压，保留整个 BKQL-Reconnect 文件夹，例如放到 C:\BKQL-Reconnect。停止和恢复入口也在这个文件夹，安装后请保留。
 3. 私下准备账号 JSON（结构见 `account.example.json`），或安装时交互输入。实际账号文件留在仓库外。
-4. 首次安装：右键 BKQL-Boot-Install.cmd，以管理员身份运行。按提示选择实际 Wi-Fi 接口（通常 WLAN），实际目标 SSID 和已保存的配置名称。
+4. 首次安装：右键 BKQL-Boot-Install.cmd，以管理员身份运行。按提示选择实际 Wi-Fi 接口（通常 WLAN），以及已保存的 BKQL 配置名称。
 5. 已安装旧版：右键 BKQL-Boot-Update.cmd，以管理员身份运行，保留原账号及配置，不需要准备 account.json。更新前备份运行文件，复制校验失败时回退。如果还需替换账号，再运行 BKQL-Boot-Import.cmd。
 
 开机任务名 BKQL-Reconnect-Boot，以 SYSTEM 启动，开机延迟约 30 秒后持续检查；无需登录 Windows 桌面，运行时没有窗口。休眠、关机期间不运行。手动停用的任务在更新时仍保持停用。
@@ -39,6 +39,8 @@
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\BKQL-Reconnect\BKQL-Boot.ps1" -Action Stop
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\BKQL-Reconnect\BKQL-Boot.ps1" -Action Start
 ```
+
+配置中的 `Ssid` 必须精确为 `BKQL`，区分大小写且不接受前后空格。`Profile` 可以填写本机已保存的 BKQL 配置名称。
 
 ## 自动恢复逻辑
 

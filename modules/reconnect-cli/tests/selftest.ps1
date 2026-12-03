@@ -6,7 +6,7 @@ Set-StrictMode -Version 2.0
 $script:DataDir = Join-Path ([IO.Path]::GetTempPath()) ('bkql-selftest-' + [Guid]::NewGuid().ToString('N'))
 New-Item $script:DataDir -ItemType Directory | Out-Null
 Set-Content (Join-Path $script:DataDir 'credential.xml') 'NOT_A_REAL_CREDENTIAL'
-$config = [pscustomobject]@{ Ssid = 'Example-Campus'; Profile = 'Example-Campus'; Interface = 'WLAN'; IntervalSeconds = 30; FailureThreshold = 2; LoginCooldownSeconds = 300 }
+$config = [pscustomobject]@{ Ssid = 'BKQL'; Profile = 'BKQL'; Interface = 'WLAN'; IntervalSeconds = 30; FailureThreshold = 2; LoginCooldownSeconds = 300 }
 $script:TestsPassed = 0
 
 function Assert-Equal($Actual, $Expected, [string]$Label) {
@@ -17,16 +17,16 @@ function Assert-Equal($Actual, $Expected, [string]$Label) {
 $english = @'
     Name : Wi-Fi
     State : connected
-    SSID : Example-Campus
+    SSID : BKQL
     BSSID : 02:00:00:00:00:01
     Name : Wi-Fi 2
     State : disconnected
 '@
 $parsed = @(ConvertFrom-WlanText $english)
 Assert-Equal $parsed.Count 2 'English interface count'
-Assert-Equal $parsed[0].Ssid 'Example-Campus' 'SSID is not BSSID'
+Assert-Equal $parsed[0].Ssid 'BKQL' 'SSID is not BSSID'
 Assert-Equal $parsed[1].Ssid '' 'Disconnected interface'
-$chinese = '    名称 : WLAN' + [Environment]::NewLine + '    状态 : 已连接' + [Environment]::NewLine + '    SSID : Example-Campus'
+$chinese = '    名称 : WLAN' + [Environment]::NewLine + '    状态 : 已连接' + [Environment]::NewLine + '    SSID : BKQL'
 Assert-Equal (@(ConvertFrom-WlanText $chinese)[0].Name) 'WLAN' 'Chinese WLAN parser'
 Assert-Equal (ConvertFrom-PortalResponse 'dr1002({"result":1,"uid":"sample"});').uid 'sample' 'JSONP status'
 Assert-Equal (ConvertFrom-PortalResponse '{"result":0}').result 0 'Plain JSON status'
@@ -74,17 +74,17 @@ function netsh.exe {
     $script:SeenCodePage=[Console]::OutputEncoding.CodePage
     if ($script:NetshThrows) { throw 'Fake native read failure' }
     $global:LASTEXITCODE=0
-    return "Name : WLAN`nSSID : Example-Campus"
+    return "Name : WLAN`nSSID : BKQL"
 }
 try {
     [Console]::OutputEncoding=[Text.Encoding]::GetEncoding(936)
     $native=Invoke-NetshText @('wlan','show','interfaces')
     Assert-Equal $script:SeenCodePage 65001 'Align native WLAN output and WinPS decoding'
     Assert-Equal $native.ExitCode 0 'Preserve native status'
-    Assert-Equal (Get-Wifi 'WLAN').Ssid 'Example-Campus' 'WLAN reader uses the shared encoding path'
+    Assert-Equal (Get-Wifi 'WLAN').Ssid 'BKQL' 'WLAN reader uses the shared encoding path'
     Assert-Equal ([Console]::OutputEncoding.CodePage) 936 'Restore caller encoding after successful read'
-    Assert-Equal (Connect-Bkql ([pscustomobject]@{Ssid='Example-Alternate'; Profile='Example Profile'; Interface='WLAN'})) $true 'Use the saved network profile'
-    Assert-Equal ($script:NativeArgs -contains 'ssid=Example-Alternate') $true 'Reconnection targets the configured SSID'
+    Assert-Equal (Connect-Bkql ([pscustomobject]@{Ssid='BKQL'; Profile='Example Profile'; Interface='WLAN'})) $true 'Use the saved BKQL network profile'
+    Assert-Equal ($script:NativeArgs -contains 'ssid=BKQL') $true 'Reconnection targets only BKQL'
     $script:NetshThrows=$true; $failed=$false
     try { Invoke-NetshText @('wlan','show','interfaces') | Out-Null } catch { $failed=$true }
     Assert-Equal $failed $true 'Propagate native failure'
@@ -95,7 +95,7 @@ try {
 }
 
 function Reset-Scenario {
-    $script:WifiSequence=@('Example-Campus'); $script:WifiCalls=0; $script:RouteOkay=$true
+    $script:WifiSequence=@('BKQL'); $script:WifiCalls=0; $script:RouteOkay=$true
     $script:InternetSequence=@('Online'); $script:InternetCalls=0; $script:PortalSequence=@('Online')
     $script:LoginResult='Accepted'; $script:LoginCalls=0; $script:ConnectCalls=0
     $script:SubmittedIPv6='not supplied'; $script:IPv6Calls=0; $script:PortalCalls=0
@@ -159,6 +159,16 @@ try {
     Assert-Equal (Invoke-RecoveryCycle $config (New-RecoveryState)) 'OtherWifi' 'Respect another Wi-Fi'
     Assert-Equal $script:ConnectCalls 0 'Do not steal another Wi-Fi'
     Assert-Equal $script:LoginCalls 0 'No credentials on another SSID'
+
+    Reset-Scenario; $script:WifiSequence=@('Example-Alternate'); $script:InternetSequence=@('Unavailable')
+    $otherConfig = $config.PSObject.Copy()
+    $otherConfig.Ssid = 'Example-Alternate'
+    $state = New-RecoveryState; $state.Failures = $config.FailureThreshold
+    Assert-Equal (Invoke-RecoveryCycle $otherConfig $state) 'OtherWifi' 'Reject another SSID even when configuration matches it'
+    Assert-Equal $script:WifiCalls 0 'An invalid configured SSID is rejected before querying WLAN'
+    Assert-Equal $script:ConnectCalls 0 'An invalid configured SSID cannot trigger WLAN connection'
+    Assert-Equal $script:LoginCalls 0 'A matching non-BKQL configuration cannot submit authentication'
+
 
     Reset-Scenario; $script:WifiSequence=@('')
     $state=New-RecoveryState
@@ -230,7 +240,7 @@ try {
     Assert-Equal $state.Failures 0 'Broken probe resets failure count'
     Assert-Equal $script:LoginCalls 0 'Tool errors do not expose credentials'
 
-    Reset-Scenario; $script:InternetSequence=@('Unavailable'); $script:WifiSequence=@('Example-Campus','OtherNetwork')
+    Reset-Scenario; $script:InternetSequence=@('Unavailable'); $script:WifiSequence=@('BKQL','OtherNetwork')
     $state=New-RecoveryState; $state.Failures=1
     Assert-Equal (Invoke-RecoveryCycle $config $state) 'NetworkChanged' 'Recheck SSID immediately before submission'
     Assert-Equal $script:LoginCalls 0 'SSID change blocks submission'

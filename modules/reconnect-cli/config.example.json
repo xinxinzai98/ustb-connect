@@ -1,6 +1,6 @@
 {
-  "Ssid": "Example-Campus",
-  "Profile": "Example-Campus",
+  "Ssid": "BKQL",
+  "Profile": "BKQL",
   "Interface": "WLAN",
   "IntervalSeconds": 30,
   "FailureThreshold": 3,

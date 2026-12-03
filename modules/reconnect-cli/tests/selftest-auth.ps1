@@ -94,7 +94,7 @@ try {
     Assert-Equal $script:Calls.Count 1 'Do not copy an echoed secret to translator URL'
 
     Reset-CycleDiagnostics
-    $script:WifiDiagnostic=[pscustomobject]@{ Name='WLAN'; Ssid='Example-Campus' }
+    $script:WifiDiagnostic=[pscustomobject]@{ Name='WLAN'; Ssid='BKQL' }
     $script:RouteDiagnostic=[pscustomobject]@{ InterfaceIndex=5; SourceIP='192.0.2.2' }
     $script:LastConnectivity=[pscustomobject]@{ IPv4='Online'; Campus='Online' }
     $state=New-RecoveryState
@@ -104,7 +104,7 @@ try {
     Assert-Equal $records.Count 2 'Identical healthy rounds still produce diagnostic evidence'
     $record=$records[0] | ConvertFrom-Json
     Assert-Equal $record.Version '0.5.2' 'Record actual monitor version'
-    Assert-Equal $record.Wifi.Ssid 'Example-Campus' 'Record observed SSID'
+    Assert-Equal $record.Wifi.Ssid 'BKQL' 'Record observed SSID'
     Assert-Equal $record.Route.SourceIP '192.0.2.2' 'Record selected IPv4 path'
     Assert-Equal ($records[0].Contains('FAKESECRET123')) $false 'No test secret in diagnostic record'
     $script:LastMessage='Online'; $script:LastMessageAtUtc=[DateTime]::UtcNow.AddMinutes(-6)
@@ -120,7 +120,7 @@ try {
     Set-Content (Join-Path $script:DataDir 'state.json') '{"Version":"0.4.1","password":"NEVER_EXPORT_THIS","Failures":0}'
     function Assert-Administrator {}
     function Assert-MachineStore {}
-    function Read-Settings { return [pscustomobject]@{ Ssid='Example-Campus'; Interface='WLAN'; Profile='Example-Campus'; IntervalSeconds=30; FailureThreshold=3; LoginCooldownSeconds=300 } }
+    function Read-Settings { return [pscustomobject]@{ Ssid='BKQL'; Interface='WLAN'; Profile='BKQL'; IntervalSeconds=30; FailureThreshold=3; LoginCooldownSeconds=300 } }
     function Invoke-RecoveryCycle { param($Config,$State,[switch]$ReadOnly); if(-not $ReadOnly){throw 'diagnostic mutated network'}; return 'Online' }
     function Submit-CampusLogin { throw 'diagnostic submitted login' }
     function Connect-Bkql { throw 'diagnostic changed Wi-Fi' }

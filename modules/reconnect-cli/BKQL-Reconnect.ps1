@@ -30,8 +30,7 @@ $script:PolicyDiagnostic = $null
 $script:LastConnectivity = [pscustomobject]@{ IPv4 = 'NotChecked'; Campus = 'NotChecked' }
 
 function Test-ConfiguredSsid([string]$Ssid) {
-    return (-not [string]::IsNullOrWhiteSpace($Ssid) -and
-        [Text.Encoding]::UTF8.GetByteCount($Ssid) -le 32 -and $Ssid -notmatch '["\x00-\x1f\x7f]')
+    return ($Ssid -ceq 'BKQL')
 }
 
 function Read-Settings {
@@ -40,7 +39,7 @@ function Read-Settings {
     $c = Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not (Test-ConfiguredSsid $c.Ssid) -or [string]::IsNullOrWhiteSpace($c.Profile) -or
         $c.Profile -match '["\r\n]' -or [string]::IsNullOrWhiteSpace($c.Interface)) {
-        throw '配置无效：请指定目标 SSID、实际 Wi-Fi 接口及已保存的配置名称。'
+        throw '配置无效：SSID 必须精确为 BKQL，并指定实际 Wi-Fi 接口及已保存的配置名称。'
     }
     if ($c.IntervalSeconds -lt 15 -or $c.IntervalSeconds -gt 300 -or
         $c.FailureThreshold -lt 2 -or $c.FailureThreshold -gt 10 -or
@@ -149,7 +148,8 @@ function Get-Wifi([string]$Interface) {
 }
 
 function Connect-Bkql($Config) {
-    $null = & netsh.exe wlan connect ('name=' + $Config.Profile) ('ssid=' + $Config.Ssid) ('interface=' + $Config.Interface) 2>&1
+    if (-not (Test-ConfiguredSsid $Config.Ssid)) { return $false }
+    $null = & netsh.exe wlan connect ('name=' + $Config.Profile) 'ssid=BKQL' ('interface=' + $Config.Interface) 2>&1
     return ($LASTEXITCODE -eq 0)
 }
 
@@ -632,6 +632,7 @@ function Invoke-RecoveryCycle($Config, [hashtable]$State, [switch]$ReadOnly) {
     $script:PolicyDiagnostic=[pscustomobject]@{ IntervalSeconds=$(if($Config.PSObject.Properties.Name -contains 'IntervalSeconds'){$Config.IntervalSeconds}else{30}); FailureThreshold=$Config.FailureThreshold; LoginCooldownSeconds=$Config.LoginCooldownSeconds }
     $script:WifiDiagnostic=$null; $script:RouteDiagnostic=$null
     $script:LastConnectivity = [pscustomobject]@{ IPv4='NotChecked'; Campus='NotChecked' }
+    if (-not (Test-ConfiguredSsid $Config.Ssid)) { $State.Failures=0; return 'OtherWifi' }
     $wifi = Get-Wifi $Config.Interface
     $script:WifiDiagnostic=$wifi
     if ($null -eq $wifi) { $State.Failures=0; return 'WifiUnavailable' }
@@ -748,14 +749,15 @@ function Setup-Local([string]$AccountPath = '') {
     $items = @(ConvertFrom-WlanText $wlan.Text)
     if ($items.Count -eq 0) { throw '没有可用 Wi-Fi 接口。先连接并保存目标 Wi-Fi，再运行 Setup。' }
     $items | Format-Table Name, Ssid | Out-Host
-    $defaultName = if ($items.Count -eq 1) { $items[0].Name } else { '' }
+    $ssid = 'BKQL'
+    $defaultName = $items | Where-Object { $_.Ssid -ceq $ssid } | Select-Object -First 1 -ExpandProperty Name
+    if (-not $defaultName -and $items.Count -eq 1) { $defaultName = $items[0].Name }
     $name = Read-Host ('Wi-Fi 接口名称 [' + $defaultName + ']')
     if (-not $name) { $name = $defaultName }
     if ($name -notin @($items.Name)) { throw 'Wi-Fi 接口名称不在上述列表中。' }
-    $ssid = Read-Host '目标校园网络的 SSID（与当前选中接口已连接的 SSID 完全一致）'
     $selected = $items | Where-Object { $_.Name -eq $name } | Select-Object -First 1
-    if (-not (Test-ConfiguredSsid $ssid) -or $selected.Ssid -cne $ssid) {
-        throw '目标 SSID 不合法或与所选接口当前连接不符。请先连接并保存目标 Wi-Fi。'
+    if ($selected.Ssid -cne $ssid) {
+        throw '所选接口当前未连接 BKQL。请先连接并保存 BKQL Wi-Fi。'
     }
     $wifiProfile = Read-Host ('Windows 已保存的 Wi-Fi 配置名称 [' + $ssid + ']')
     if (-not $wifiProfile) { $wifiProfile = $ssid }
