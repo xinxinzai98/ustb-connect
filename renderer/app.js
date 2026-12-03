@@ -38,7 +38,27 @@ function stamp(value){return value?new Date(value).toLocaleString('zh-CN',{hour1
 function mb(value){if(value===null||value===undefined)return ['—',''];return [Number(value).toLocaleString('zh-CN',{maximumFractionDigits:2}),'MB'];}
 function toast(message,error=false){const t=$('#toast');t.textContent=message;t.className='toast visible'+(error?' error':'');clearTimeout(toast.timer);toast.timer=setTimeout(()=>t.className='toast',4300);}
 async function invoke(method,body={}){try{return await api.invoke(method,body);}catch(error){toast(String(error.message).replace(/^Error invoking remote method '[^']+': Error: /,''),true);throw error;}}
-function use(value){if(!value||!value.settings)return;if(firstState)page=value.mv6?.installed?'mv6':!value.settings.ssid?'wifi':page;firstState=false;state=value;snapshotAt=Date.now();render();}
+let connectionResult=null,diagnosisPending=false,diagnosisSequence=0,diagnosisExpires=0;
+const diagnosisLabels={
+  connected:'后台已连接',unavailable:'不可达',incompatible:'后台版本不兼容',unsupported:'旧版后台不支持诊断',
+  simulated:'隔离预览 · 模拟结果',failed:'诊断未完成',changed:'网络或后台已变化，请重新检查',
+  notChecked:'未检查',online:'可达',dns:'DNS 失败',tlsError:'TLS 校验失败',timeout:'请求超时',
+  intercepted:'检测到网络拦截',httpDenied:'HTTP 拒绝',httpError:'HTTP 错误',redirect:'HTTP 跳转',
+  conflict:'旧重连任务冲突',inactive:'任务未运行',absent:'未找到任务',unknown:'无法确认',noAddress:'未检查',
+};
+function diagnosisContext(value){
+  const network=value.network;
+  return JSON.stringify([value.preview,value.service.connected,value.service.version,value.service.diagnosticContext,
+    value.settings.interface,network?.interface,network?.ssid,network?.source4,network?.routeOk,network?.link]);
+}
+function expireDiagnosis(){
+  if(!connectionResult&&!diagnosisPending)return false;
+  diagnosisSequence++;diagnosisPending=false;connectionResult=null;diagnosisExpires=0;
+  return true;
+}
+function use(value){if(!value||!value.settings)return;if(firstState)page=value.mv6?.installed?'mv6':!value.settings.ssid?'wifi':page;firstState=false;
+  if(state&&!value.preview&&diagnosisContext(state)!==diagnosisContext(value))expireDiagnosis();
+  state=value;snapshotAt=Date.now();render();}
 function active(){return liveState()&&state.campus==='online'?state.accounts.find(a=>a.id===state.activeId):null;}
 function accountCaption(account){
   const attempt=state.accounts.find(a=>a.id===state.loginAccountId);
@@ -137,8 +157,38 @@ function wifiPage(){
 function toggle(name,title,description){return `<label class="switch-row"><div><strong>${title}</strong><p>${description}</p></div><input type="checkbox" class="switch" name="${name}" ${state.settings[name]?'checked':''}></label>`;}
 function settingsPage(){return heading('重连设置','设置检测频率、认证间隔和开机运行方式。')+
   `<div class="settings-grid"><form class="card form-card" id="settings-form"><div class="form-section"><h3>网络与自动检测</h3><div class="form-fields"><label class="field"><span>目标 Wi-Fi</span><input name="ssid" value="${esc(state.settings.ssid)}" readonly><small>名称与密码请在“无线网络”页面填写并验证。</small></label><label class="field"><span>网络接口</span><select name="interface"><option value="auto">自动识别 Wi-Fi 接口</option>${(state.network?.interfaces||[{Name:state.network?.interface}]).filter(x=>x.Name).map(x=>`<option value="${esc(x.Name)}" ${x.Name===state.settings.interface?'selected':''}>${esc(x.Name)}</option>`).join('')}</select><small>认证流量须经过所选接口。</small></label>${numberField('checkInterval','正常检测间隔',15,300,'正常连接时的检测频率。')}${numberField('confirmInterval','认证离线复核间隔',3,60,'明确未认证后加快复核。')}${numberField('failureThreshold','连续失败确认次数',2,10,'达到阈值后才允许自动提交。')}${numberField('loginCooldown','两次登录最短间隔',120,1800,'所有账号共用认证间隔，避免连续提交。')}</div></div><div class="form-section"><h3>恢复策略</h3>${toggle('autoWifi','Wi-Fi 断开时自动补连','使用已验证的无线配置补连，不接管其他已连接网络。')}${toggle('ipv6Recovery','IPv6 被认证拦截时补认证','默认关闭。开启后仍需连续确认和认证间隔；普通 DNS、证书或线路异常不触发账号轮换。')}<div class="form-fields" style="margin-top:14px">${numberField('wifiRetry','Wi-Fi 补连最短间隔',30,600,'避免不断请求切换无线网络。')}${numberField('statsInterval','余额与用量刷新间隔',60,3600,'仅刷新当前已登录账号。')}</div></div><div class="form-section"><div class="row-between"><h3 style="margin:0">开机运行</h3><span class="tag ${state.service.connected?'green':''}">${state.service.connected?'已连接系统后台':'后台服务未连接'}</span></div>${toggle('startOnBoot','开机后自动恢复联网监测','依靠系统后台运行，不依赖登录桌面或打开本界面。安装后台后生效。')}<div class="mode-choice"><strong>${state.platform==='win32'?'Windows SYSTEM 开机任务':'Mac LaunchDaemon 系统后台'}</strong><p>${state.platform==='darwin'?'系统服务已安装且权限可用时，可在未登录桌面阶段运行；FileVault 预启动解锁前不支持运行。':'由 SYSTEM 在开机后运行。旧版重连任务仍在运行时，新版安装器会停止安装，避免两套后台同时提交。'}</p>${button('install-info','安装后台服务','shield','secondary small')}</div></div><div class="settings-save"><button class="button secondary" type="button" data-action="reset-settings">放弃未保存的修改</button><button class="button primary" type="submit">保存设置</button></div></form><aside class="card help-card"><div class="help-icon">${icon('bolt')}</div><h3>自动重连流程</h3><div class="help-step"><b>01</b><div><strong>确认正确网络</strong><p>核对 Wi-Fi、接口和源地址，避免通过其他网络提交账号。</p></div></div><div class="help-step"><b>02</b><div><strong>复核认证与出网</strong><p>连续检测确认异常后，再按配置发起认证。</p></div></div><div class="help-step"><b>03</b><div><strong>一次登录，携带 IPv6</strong><p>使用当前账号和实际 IPv6 源地址，不主动注销当前会话。</p></div></div><div class="help-step"><b>04</b><div><strong>核对恢复结果</strong><p>分别检查校园认证、IPv4 和 IPv6，以账号身份匹配和可信网络连通性为准。</p></div></div><div class="help-divider"></div><h3>关闭窗口与停止监测</h3><p>关闭窗口后，后台服务仍可继续运行。选择“停止全部监测”可保存停止状态，重新打开界面不会自动恢复。</p><div class="help-divider"></div><h3>账号如何保存</h3><p>${state.preview?'隔离测试仅在内存保存配置，退出后清除。':'界面草稿使用系统安全存储。系统后台使用 Windows DPAPI 或 macOS 系统钥匙串，不提供密码明文落盘降级。'}</p></aside></div>`;}
+function connectionDiagnosis(){
+  const labels=[['backend','后台'],['public','普通公网'],['resource','ACS Symposium Series · 访问检查'],['legacy','旧重连任务 · BKQL-Reconnect-Boot']];
+  const rows=labels.map(([key,label])=>{
+    const item=connectionResult?.[key];
+    const stateLabel=item?.state==='unsupported'&&key==='legacy'?'不适用':
+      item?.state==='unavailable'&&key==='backend'?'后台未连接':diagnosisLabels[item?.state]||'未检查';
+    const details=[key==='backend'&&item?'桌面 · 本机控制通道':item?.state==='unsupported'?'':item?.source,
+      item?.family?'IPv'+item.family:null,item?.state==='conflict'?'请手动核对任务':null,item?.httpStatus?'HTTP '+item.httpStatus:null,
+      item?.checkedAt?new Date(item.checkedAt).toLocaleString('zh-CN',{hour12:false,timeZoneName:'short'}):null].filter(Boolean).join(' · ');
+    return `<div class="detail-row"><span>${label}</span><div><strong>${esc(stateLabel)}</strong>${details?`<small>${esc(details)}</small>`:''}</div></div>`;
+  }).join('');
+  return `<section class="card connection-diagnosis" aria-label="连接诊断"><div class="row-between"><h2>连接诊断</h2>${button('connection-diagnostics',diagnosisPending?'检查中…':'开始检查','refresh','secondary',diagnosisPending?'disabled':'')}</div><div aria-live="polite">${rows}</div></section>`;
+}
+async function refreshConnectionDiagnosis(){
+  if(diagnosisPending)return;
+  const sequence=++diagnosisSequence;
+  diagnosisPending=true;connectionResult=null;diagnosisExpires=0;render();
+  try{
+    const result=await api.invoke('connectionDiagnostics',{});
+    if(sequence!==diagnosisSequence)return;
+    if(!state.preview&&result.context&&state.service.diagnosticContext&&result.context!==state.service.diagnosticContext)return;
+    connectionResult=result;diagnosisExpires=performance.now()+60000;
+  }catch{
+    if(sequence===diagnosisSequence){
+      connectionResult={backend:{state:'failed',checkedAt:Date.now()}};diagnosisExpires=performance.now()+60000;
+    }
+  }finally{
+    if(sequence===diagnosisSequence){diagnosisPending=false;render();}
+  }
+}
 function diagnostics(){return heading('运行日志','查看检测、认证及恢复记录，支持导出脱敏诊断文件。',button('open-logs','日志目录','folder')+button('export','导出脱敏诊断','download','primary'))+
-  `<div class="diagnostic-cards"><div class="card diagnostic-mini"><span>当前运行环境</span><strong>${state.preview?'内部隔离测试':state.service.connected?'系统后台':'本机配置'}</strong><small>${state.preview?'测试数据 · 不提交校园认证':state.service.connected?'与界面分开运行':'尚未连接后台服务'}</small></div><div class="card diagnostic-mini"><span>最近检测完成</span><strong>${time(state.lastCheckedAt)}</strong><small>每次检测完成后更新时间</small></div><div class="card diagnostic-mini"><span>最近登录提交</span><strong>${state.lastLoginAt?time(state.lastLoginAt):'尚未提交'}</strong><small>单次提交后先观察恢复结果</small></div></div><div class="logs-toolbar">${[['all','全部'],['info','一般'],['success','恢复'],['warning','需关注']].map(([key,name])=>`<button class="filter-button ${logFilter===key?'active':''}" data-filter="${key}">${name}</button>`).join('')}<span class="tag">最近 ${state.logs.length} 条</span></div><div class="card logs-card full-events">${eventRows(true)}</div><div class="safety-note">${icon('lock')}诊断导出不包含密码、账号全文、余额或流量账单，也不保存认证响应原文。</div>`+simulation();}
+  connectionDiagnosis()+`<div class="diagnostic-cards"><div class="card diagnostic-mini"><span>当前运行环境</span><strong>${state.preview?'内部隔离测试':state.service.connected?'系统后台':'本机配置'}</strong><small>${state.preview?'测试数据 · 不提交校园认证':state.service.connected?'与界面分开运行':'尚未连接后台服务'}</small></div><div class="card diagnostic-mini"><span>最近检测完成</span><strong>${time(state.lastCheckedAt)}</strong><small>每次检测完成后更新时间</small></div><div class="card diagnostic-mini"><span>最近登录提交</span><strong>${state.lastLoginAt?time(state.lastLoginAt):'尚未提交'}</strong><small>单次提交后先观察恢复结果</small></div></div><div class="logs-toolbar">${[['all','全部'],['info','一般'],['success','恢复'],['warning','需关注']].map(([key,name])=>`<button class="filter-button ${logFilter===key?'active':''}" data-filter="${key}">${name}</button>`).join('')}<span class="tag">最近 ${state.logs.length} 条</span></div><div class="card logs-card full-events">${eventRows(true)}</div><div class="safety-note">${icon('lock')}诊断导出不包含密码、账号全文、余额或流量账单，也不保存认证响应原文。</div>`+simulation();}
 
 function force6Page(){
   const status=state.forceIPv6;
@@ -220,6 +270,7 @@ document.addEventListener('click',async event=>{
   const filter=event.target.closest('[data-filter]');if(filter){logFilter=filter.dataset.filter;render();return;}
   const target=event.target.closest('[data-action]');if(!target||target.disabled)return;
   const action=target.dataset.action,id=target.dataset.id;
+  if(action==='connection-diagnostics'){await refreshConnectionDiagnosis();return;}
   try{
     if(action.startsWith('force6-')){
       const command=action.slice('force6-'.length);
@@ -305,4 +356,7 @@ document.addEventListener('submit',async event=>{
 
 hydrate();$('#view').innerHTML='<div class="loading">正在加载配置…</div>';
 api.subscribe(use);api.invoke('status').then(use).catch(()=>toast('本地界面未能连接应用主进程',true));
-setInterval(countdown,1000);
+setInterval(()=>{
+  if(diagnosisExpires&&performance.now()>=diagnosisExpires&&expireDiagnosis()&&page==='diagnostics')render();
+  countdown();
+},1000);

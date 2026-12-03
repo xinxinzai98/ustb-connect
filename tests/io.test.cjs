@@ -58,3 +58,21 @@ test('controller can stop an in-flight start without waiting for network timeout
   await call('start',{},connection);await gate;const result=await call('stop',{},connection);
   assert.equal(result.running,false);assert.equal(result.status,'paused');
 });
+
+test('connection diagnosis uses authenticated read-only dispatch and rejects a supplied URL',async t=>{
+  let measured=0;
+  const token='d'.repeat(64);
+  const engine={
+    snapshot:()=>({version:'fixture'}),
+    beginCheck:()=>assert.fail('diagnosis reused engine check'),
+  };
+  const server=await serve(engine,{token,port:0,diagnose:async()=>{measured++;return {public:{state:'online'}};}});
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const connection={port:server.address().port,token};
+  assert.ok((await call('status',{},connection)).diagnosticContext);
+  await assert.rejects(call('connectionDiagnostics',{url:'https://private.invalid'},connection));
+  await assert.rejects(call('connectionDiagnostics',{}, {...connection,token:'e'.repeat(64)}));
+  assert.equal(measured,0);
+  assert.deepEqual(await call('connectionDiagnostics',{},connection),{public:{state:'online'}});
+  assert.equal(measured,1);
+});

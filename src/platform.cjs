@@ -52,6 +52,22 @@ $old=Get-ScheduledTask -TaskName 'BKQL-Reconnect-Boot' -ErrorAction SilentlyCont
   const {rawWlan,guid,...context}=JSON.parse(await ps(script,{signal}));Object.assign(context,parseWindowsWifi(rawWlan,guid));
   if(!global6(context.source6))context.source6='';if(/^169\.254\./.test(context.source4))context.source4='';return context;
 }
+async function legacyTask(signal,{platform=process.platform,query=ps}={}){
+  if(platform!=='win32')return 'unsupported';
+  const script=String.raw`
+try {
+  $tasks=@(Get-ScheduledTask -TaskName 'BKQL-Reconnect-Boot' -ErrorAction Stop)
+} catch {
+  if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound_TaskName,*') { 'absent' }
+  else { 'unknown' }
+  return
+}
+if ($tasks | Where-Object {[string]$_.State -in @('Running','Queued')}) { 'conflict' }
+elseif (!$tasks.Count) { 'absent' }
+elseif ($tasks | Where-Object {[string]$_.State -notin @('Ready','Disabled')}) { 'unknown' }
+else { 'inactive' }`;
+  try{return await query(script,{signal,timeout:5000});}catch{return 'unknown';}
+}
 async function macContext(policy,signal) {
   const ports=await run('/usr/sbin/networksetup',['-listallhardwareports'],{signal});
   const wifi=ports.match(/Hardware Port:\s*(?:Wi-Fi|AirPort)[\s\S]*?Device:\s*(\S+)/);
@@ -111,4 +127,4 @@ function connectionInfo(){
     return {host:'127.0.0.1',port:28763,token};
   }catch{return null;}
 }
-module.exports={run,ps,powershell,context,connectWifi,machineRoot,connectionInfo,parseWindowsWifi,parseMacSSID};
+module.exports={run,ps,powershell,context,legacyTask,connectWifi,machineRoot,connectionInfo,parseWindowsWifi,parseMacSSID};

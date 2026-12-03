@@ -4,9 +4,10 @@ const crypto=require('node:crypto');
 const fs=require('node:fs');
 const path=require('node:path');
 const platform=require('./platform.cjs');
+const {diagnosticContext}=require('./connection-diagnostics.cjs');
 const {publicError}=require('./model.cjs');
 
-const METHODS=new Set(['status','check','login','start','stop','settings','upsertAccount','removeAccount','reorderAccounts','retryAccount','saveWifi','verifyWifi','diagnostics','mv6Options','mv6Enroll','mv6Probe','mv6Pause','mv6Resume','mv6Fixed','mv6AssociateOnce','mv6Diagnostics']);
+const METHODS=new Set(['status','connectionDiagnostics','check','login','start','stop','settings','upsertAccount','removeAccount','reorderAccounts','retryAccount','saveWifi','verifyWifi','diagnostics','mv6Options','mv6Enroll','mv6Probe','mv6Pause','mv6Resume','mv6Fixed','mv6AssociateOnce','mv6Diagnostics']);
 
 async function dispatch(engine,method,body={},mv6=null) {
   if(!METHODS.has(method))throw new Error('操作不支持');
@@ -56,7 +57,7 @@ async function stopMonitoring(engine,{serviceCall=call,includeService=true}={}){
     systemSnapshot:systemState==='stopped'?targets[1].value:null};
 }
 
-function serve(engine,{token,port=28763,host='127.0.0.1',onError=()=>{},mv6=null}={}) {
+function serve(engine,{token,port=28763,host='127.0.0.1',onError=()=>{},mv6=null,diagnose=null}={}) {
   if(!/^[a-f0-9]{64}$/.test(token)||host!=='127.0.0.1')throw new Error('后台控制通道配置无效');
   let mutating=false;
   const server=http.createServer(async(req,res)=>{
@@ -71,11 +72,24 @@ function serve(engine,{token,port=28763,host='127.0.0.1',onError=()=>{},mv6=null
     try{
       for await(const chunk of req){size+=chunk.length;if(size>65536)throw new Error('请求过大');chunks.push(chunk);}
       const body=JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');
+      if(method==='connectionDiagnostics'){
+        if(!diagnose||!body||Array.isArray(body)||typeof body!=='object'||Object.keys(body).length){
+          res.writeHead(400);res.end('{"error":"连接诊断不可用或参数无效"}');return;
+        }
+        const controller=new AbortController();
+        const deadline=setTimeout(()=>controller.abort(),32000);
+        const cancel=()=>controller.abort();
+        res.once('close',cancel);
+        try{res.end(JSON.stringify({result:await diagnose(controller.signal)}));}
+        catch{res.writeHead(503);res.end('{"error":"连接诊断未完成"}');}
+        finally{clearTimeout(deadline);res.removeListener('close',cancel);}
+        return;
+      }
       // Stop is never queued behind a slow account/settings write.
       const write=!['status','diagnostics','stop','mv6Pause','mv6Diagnostics'].includes(method);
       if(write&&mutating){res.writeHead(409);res.end('{"error":"正在处理上一项操作"}');return;}
       if(write)mutating=true;
-      try{const result=await dispatch(engine,method,body,mv6);res.end(JSON.stringify({result}));}
+      try{const result=await dispatch(engine,method,body,mv6);res.end(JSON.stringify({result:method==='status'&&diagnose?{...result,diagnosticContext:diagnosticContext()}:result}));}
       finally{if(write)mutating=false;}
     }catch(error){onError();if(!res.headersSent)res.writeHead(400);res.end(JSON.stringify({error:publicError(error)}));}
   });

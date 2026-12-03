@@ -5,7 +5,8 @@ const os=require('node:os');
 const {Engine}=require('./engine.cjs');
 const {CampusTransport}=require('./transport.cjs');
 const {MachineStore,atomic,recentLogs}=require('./store.cjs');
-const {machineRoot}=require('./platform.cjs');
+const {measureConnection}=require('./connection-diagnostics.cjs');
+const {machineRoot,legacyTask}=require('./platform.cjs');
 const {serve}=require('./control.cjs');
 const {WindowsMv6}=require('./windows-mv6.cjs');
 
@@ -26,7 +27,13 @@ async function main(){
     fs.appendFileSync(logs,JSON.stringify(record)+'\n',{mode:0o600});
   });
   engine.on('change',state=>atomic(path.join(root,'status.json'),JSON.stringify({time:Date.now(),version:require('../package.json').version,pid:process.pid,status:state.status,running:state.running,campus:state.campus,ipv4:state.ipv4,ipv6:state.ipv6,lastCheckedAt:state.lastCheckedAt})));
-  const server=await serve(engine,{token,mv6});
+  let diagnosis;
+  const diagnose=signal=>{
+    if(diagnosis)throw new Error('DiagnosisInProgress');
+    diagnosis=measureConnection({transport:engine.transport,policy:{...engine.policy},legacy:legacyTask,signal});
+    return diagnosis.finally(()=>{diagnosis=null;});
+  };
+  const server=await serve(engine,{token,mv6,diagnose});
   if(data.runtime?.running&&(data.settings?.startOnBoot||sameBoot))await engine.start();
   else engine.changed();
   if(mv6?.policy.enabled){mv6.startTimer();void mv6.cycle().catch(()=>{});}

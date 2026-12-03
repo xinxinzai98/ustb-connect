@@ -61,10 +61,10 @@ class CampusTransport {
     try{const r=await request(`${P.PORTAL}/drcom/chkstatus?callback=dr1002&jsVersion=4.1&v=${Date.now()}`,{localAddress:info.source4,signal});return r.status===200?P.authState(r.text):P.authState('');}
     catch(error){if(signal?.aborted)throw error;return P.authState('');}
   }
-  async probe(info,family,signal) {
+  async probe(info,family,signal,diagnostic=false) {
     const source=family===6?info.source6:info.source4;
     if(!source)return {state:'noAddress'};
-    let tlsFailure=false,dnsFailure=false,interceptions=0;const peers=[];
+    let tlsFailure=false,dnsFailure=false,timeoutFailure=false,interceptions=0;const peers=[];
     for(const host of ['www.baidu.com','www.qq.com']){
       const address=family===6?await resolve6(host):'';
       if(family===6&&!address){dnsFailure=true;continue;}
@@ -76,15 +76,19 @@ class CampusTransport {
         if(signal?.aborted)throw error;
         if(/CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY/.test(error.code||''))tlsFailure=true;
         if(/ENOTFOUND|EAI_AGAIN|ENODATA/.test(error.code||''))dnsFailure=true;
+        if(/RequestTimeout|ETIMEDOUT/.test(error.code||''))timeoutFailure=true;
       }
+      if(diagnostic)continue;
       try{
         const r=await request(`http://${host}/`,{method:'HEAD',family,localAddress:source,address,signal,timeout:4000});
         if(r.status>=300&&r.status<400&&P.campusRedirect(r.headers.location))interceptions++;
       }catch(error){if(signal?.aborted)throw error;}
       peers.push(host);
     }
-    return {state:interceptions>0?'intercepted':tlsFailure?'tlsError':dnsFailure?'dns':'unavailable',confirmed:interceptions===2,certificateValid:false};
+    return {state:interceptions>0?'intercepted':tlsFailure?'tlsError':dnsFailure?'dns':diagnostic&&timeoutFailure?'timeout':'unavailable',confirmed:interceptions===2,certificateValid:false};
   }
+  probePublic(info,signal){return this.probe(info,4,signal,true);}
+  probeResource(info,signal){return probeResource(info,signal);}
   probe4(info,signal){return this.probe(info,4,signal);}
   probe6(info,signal){return this.probe(info,6,signal);}
   async login(info,item,signal) {
@@ -111,4 +115,24 @@ class CampusTransport {
   }
 }
 
-module.exports={CampusTransport,request,decode};
+async function probeResource(info,signal,read=request){
+  if(!info.source4)return {state:'noAddress'};
+  try{
+    const response=await read('https://pubs.acs.org/series/symposium',{
+      method:'HEAD',family:4,localAddress:info.source4,signal,
+    });
+    if(!response.certificateValid)return {state:'tlsError'};
+    if(response.localIP?.replace(/^::ffff:/,'')!==info.source4)return {state:'notChecked'};
+    const httpStatus=response.status;
+    const state=httpStatus>=200&&httpStatus<300?'online':httpStatus>=300&&httpStatus<400?'redirect':
+      [401,403,407,451].includes(httpStatus)?'httpDenied':'httpError';
+    return {state,httpStatus};
+  }catch(error){
+    const code=error.code||'';
+    return {state:/ENOTFOUND|EAI_AGAIN|ENODATA/.test(code)?'dns':
+      /CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY/.test(code)?'tlsError':
+      /RequestTimeout|ETIMEDOUT/.test(code)?'timeout':'unavailable'};
+  }
+}
+
+module.exports={CampusTransport,request,decode,probeResource};

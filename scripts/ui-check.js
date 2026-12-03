@@ -76,6 +76,18 @@ async (page) => {
   await page.screenshot({path:'output/playwright/overview.png',fullPage:true});
   await page.locator('[data-page=diagnostics]').click();
   verify((await page.locator('.full-events').innerText()).includes('检测完成'),'逐轮结果已出现在运行记录');
+  const beforeDiagnosis=await status();
+  await page.getByRole('button',{name:'开始检查',exact:true}).click();
+  const diagnosis=page.getByRole('region',{name:'连接诊断'});
+  await diagnosis.getByText('隔离预览 · 模拟结果',{exact:true}).waitFor();
+  const resultText=await diagnosis.innerText();
+  verify(resultText.includes('HTTP 200')&&resultText.includes('HTTP 403')&&resultText.includes('IPv4'),'隔离诊断独立显示公网成功和 ACS 拒绝');
+  const afterDiagnosis=await status();
+  verify(afterDiagnosis.lastLoginAt===beforeDiagnosis.lastLoginAt&&afterDiagnosis.logs.length===beforeDiagnosis.logs.length,'连接诊断不触发模拟认证或写入引擎日志');
+  for(const width of [1240,1020]){
+    await page.setViewportSize({width,height:720});
+    verify(await diagnosis.evaluate(el=>el.scrollWidth<=el.clientWidth&&document.documentElement.scrollWidth<=innerWidth),`诊断页 ${width}px 无横向溢出`);
+  }
   await page.screenshot({path:'output/playwright/logs.png',fullPage:true});
   await page.locator('#switch-mode').waitFor({state:'hidden'});
   const previewStatus=await status();
