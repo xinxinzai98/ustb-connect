@@ -9,11 +9,24 @@ function mac_ok(m, a,i,n) {
 function protected(m,a) {
     return ((m in deny) && deny[m]) || a==own || a==denied_ip || a==denied_alias
 }
-function valid_ip(a) {return scope!="" && index(a,scope ":")==1 && substr(a,length(scope)+2)~/^[0-9a-f:]+$/}
+function prefix64(value, half,left,right,n,l,r,zeros,i,v,result) {
+    n=split(value,half,"::")
+    l=half[1]!=""?split(half[1],left,":"):0
+    r=n==2 && half[2]!=""?split(half[2],right,":"):0
+    zeros=8-l-r
+    if(n>2 || (n==1 && zeros!=0) || (n==2 && zeros<=0))return ""
+    for(i=1;i<=8;i++){
+        v=i<=l?left[i]:(i<=l+zeros?"0":right[i-l-zeros])
+        if(v!~/^[0-9a-f]+$/ || length(v)>4)return ""
+        if(i<=4){sub(/^0+/,"",v); result=result ":" (v==""?"0":v)}
+    }
+    return result
+}
+function valid_ip(a) {return scope64!="" && prefix64(a)==scope64}
 function record(k,n,m,a,s,f,l,c) {
     names[k]=n; macs[k]=m; ips[k]=a; slots[k]=s; firsts[k]=f; lasts[k]=l; counts[k]=c
 }
-BEGIN {if(mac_ok(denied_mac))deny[denied_mac]=1; max_slots=16; grace=1800}
+BEGIN {scope64=scope!=""?prefix64(scope ~ /::/ ? scope : scope "::"):""; if(mac_ok(denied_mac))deny[denied_mac]=1; max_slots=16; grace=1800}
 FILENAME==ARGV[1] {if($1~/^[0-9]+$/ && $2~/^(eth0\.1|ra[0-9]+|rax[0-9]+)$/)ports[$1]=1; next}
 FILENAME==ARGV[2] {
     m=tolower($2)

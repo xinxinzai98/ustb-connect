@@ -15,27 +15,39 @@ dns_file=/etc/dnsmasq.d/a4-campus-upstream.conf
 dns_template=/etc/a4-campus-egress/campus-upstream.conf
 dns_disabled=/etc/a4-campus-egress/campus-upstream.disabled
 dns_changed=0
-if [ "$(jq -r '.campus_dns // false' "$catalog")" = true ] && [ ! -e /etc/a4-campus-egress/disabled ]; then
-    if [ ! -e "$dns_file" ]; then cp "$dns_template" "$dns_file"; dns_changed=1; fi
+dns_requested=$(jq -r '.campus_dns // false' "$catalog") || return 1
+if [ "$dns_requested" = true ] && [ ! -e /etc/a4-campus-egress/disabled ]; then
+    if [ ! -e "$dns_file" ]; then
+        dns_temp=$(mktemp "$dns_file.XXXXXX") || return 1
+        if ! cp "$dns_template" "$dns_temp" || ! mv "$dns_temp" "$dns_file"; then
+            rm -f "$dns_temp"
+            return 1
+        fi
+        dns_changed=added
+    fi
 elif [ -e "$dns_file" ]; then
-    mv "$dns_file" "$dns_disabled"; dns_changed=1
+    mv "$dns_file" "$dns_disabled" || return 1
+    dns_changed=removed
 fi
-if [ "$dns_changed" = 1 ]; then
+if [ "$dns_changed" != 0 ]; then
     if ! dnsmasq --test --conf-file=/var/etc/dnsmasq.conf || ! /etc/init.d/dnsmasq restart; then
-        if [ -e "$dns_file" ]; then rm -f "$dns_file"; else mv "$dns_disabled" "$dns_file"; fi
-        /etc/init.d/dnsmasq restart || :
+        case "$dns_changed" in
+            added) rm -f "$dns_file" || echo 'Could not remove new DNS configuration' >&2;;
+            removed) mv "$dns_disabled" "$dns_file" || echo 'Could not restore previous DNS configuration' >&2;;
+        esac
+        /etc/init.d/dnsmasq restart || echo 'Could not restart DNS after rollback' >&2
         return 1
     fi
 fi
 '''
 PRELUDE = '''set -eu
 umask 077
+exec 8>/var/lock/a4-campus-control.lock
+flock -w 10 8
 catalog=/etc/a4-campus-egress/targets.json
 test -f "$catalog" && test ! -L "$catalog"
 test "$(ls -ldn "$catalog" | awk '{print $1 ":" $3}')" = '-rw-------:0'
 jq -e '.version == 1 and (.sites | type == "array")' "$catalog" >/dev/null
-exec 8>/var/lock/a4-campus-control.lock
-flock -w 10 8
 dns_sync() {
 ''' + DNS_SYNC + '\n}\n'
 STATUS = '/usr/sbin/a4-campus-egress status\n'
@@ -51,9 +63,12 @@ def private_file(path):
 
 def validate(path):
     data = json.loads(private_file(path).read_text())
-    if data.get('version') != 1 or not isinstance(data.get('sites'), list):
+    if (not isinstance(data, dict) or type(data.get('version')) is not int
+            or data['version'] != 1 or not isinstance(data.get('sites'), list)):
         raise ValueError('Expected version=1 and sites array')
     if data.get('relay_source') is not None:
+        if not isinstance(data['relay_source'], str):
+            raise ValueError('relay_source must be an IPv4 string')
         ipaddress.IPv4Address(data['relay_source'])
     if not isinstance(data.get('campus_dns', False), bool):
         raise ValueError('campus_dns must be boolean')
@@ -61,18 +76,23 @@ def validate(path):
     if not isinstance(upstreams, list) or (upstreams and not data.get('campus_dns')):
         raise ValueError('IPv6 DNS correction requires campus_dns and a list of upstreams')
     for address in upstreams:
+        if not isinstance(address, str):
+            raise ValueError('DNS upstreams must be IPv6 strings')
         ipaddress.IPv6Address(address)
     ids = set()
     for site in data['sites']:
         if not isinstance(site['enabled'], bool) or site['exit'] != '北京本部':
             raise ValueError('Expected boolean enabled and the supported campus exit')
-        if not isinstance(site['id'], str) or not site['id'] or site['id'] in ids or not site['name']:
+        if (not isinstance(site['id'], str) or not site['id'] or site['id'] in ids
+                or not isinstance(site['name'], str) or not site['name']):
             raise ValueError('Site id must be nonempty and unique; name is required')
         ids.add(site['id'])
         for key, version in [('ipv4', 4), ('ipv6_fallback', 6)]:
             if not isinstance(site[key], list):
                 raise ValueError(f'{key} must be a list')
             for prefix in site[key]:
+                if not isinstance(prefix, str):
+                    raise ValueError('Target prefixes must be strings')
                 network = ipaddress.ip_network(prefix, strict=True)
                 if network.version != version or network.prefixlen == 0 or str(network) != prefix:
                     raise ValueError('Invalid or noncanonical target prefix')
@@ -92,8 +112,9 @@ def ssh_arguments(profile):
         raise ValueError('Invalid SSH port')
     identity = private_file(value['identity'])
     pins = private_file(value['known_hosts'])
+    pins_option = json.dumps(str(pins).replace('%', '%%'), ensure_ascii=False)
     return ['ssh', '-F', '/dev/null', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
-            '-o', f'UserKnownHostsFile={json.dumps(str(pins))}', '-o', 'GlobalKnownHostsFile=/dev/null',
+            '-o', f'UserKnownHostsFile={pins_option}', '-o', 'GlobalKnownHostsFile=/dev/null',
             '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'UpdateHostKeys=no',
             '-o', 'ConnectTimeout=8', '-i', str(identity), '-p', str(port), '-l', user,
             '--', host, '/bin/sh -s']
@@ -106,10 +127,16 @@ temporary=$(mktemp /etc/a4-campus-egress/targets.XXXXXX)
 trap 'rm -f "$temporary"' EXIT
 printf '%s' '{encoded}' | base64 -d > "$temporary"
 test -x /usr/sbin/a4-campus-egress
-cp -p "$catalog" /etc/a4-campus-egress/targets.previous.json
+previous=$(mktemp /etc/a4-campus-egress/previous.XXXXXX)
+trap 'rm -f "$temporary" "$previous"' EXIT
+cp -p "$catalog" "$previous"
+mv "$previous" /etc/a4-campus-egress/targets.previous.json
 mv "$temporary" "$catalog"
 if ! /usr/sbin/a4-campus-egress apply || ! dns_sync; then
-    cp -p /etc/a4-campus-egress/targets.previous.json "$catalog"
+    if ! cp -p /etc/a4-campus-egress/targets.previous.json "$temporary" || ! mv "$temporary" "$catalog"; then
+        echo 'Previous catalog could not be restored; backup retained' >&2
+        exit 1
+    fi
     /usr/sbin/a4-campus-egress apply && dns_sync || echo 'Previous configuration could not be reapplied' >&2
     exit 1
 fi
@@ -121,11 +148,20 @@ def command_for(action):
     if action == 'status':
         return 'set -eu\n' + STATUS
     if action == 'rollback':
-        return PRELUDE + 'exec /bin/sh /etc/a4-campus-egress/rollback-to-runtime.sh\n'
+        return 'exec /bin/sh /etc/a4-campus-egress/rollback-to-runtime.sh\n'
     if action == 'disable':
-        return PRELUDE + ('touch /etc/a4-campus-egress/disabled\n'
-                          '/etc/init.d/a4-campus-egress disable\n/etc/init.d/a4-campus-egress stop\n'
-                          'dns_sync\nsync\n') + STATUS
+        return PRELUDE + '''disabled=/etc/a4-campus-egress/disabled
+was_disabled=0
+[ ! -e "$disabled" ] || was_disabled=1
+touch "$disabled"
+if ! dns_sync; then
+    if [ "$was_disabled" = 0 ]; then rm -f "$disabled"; fi
+    exit 1
+fi
+/etc/init.d/a4-campus-egress disable
+/etc/init.d/a4-campus-egress stop
+sync
+''' + STATUS
     if action == 'enable':
         return PRELUDE + ('''rm -f /etc/a4-campus-egress/disabled
 if ! /etc/init.d/a4-campus-egress start || ! dns_sync || ! /etc/init.d/a4-campus-egress enable; then

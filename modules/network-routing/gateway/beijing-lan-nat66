@@ -20,7 +20,7 @@ addresses() {
     own=${addresses%/*}
     prefix=$(ip -6 route show default | awk '$1=="default" && $2=="from" && /dev eth0.2 / {print $3; exit}')
     # This component is intentionally restricted to the verified campus uplink.
-    case "$own" in "${campus_prefix%::/64}:"*) ;; *) return 1;; esac
+    ge_contains6 "$campus_prefix" "$own" || return 1
     test "$prefix" = "$campus_prefix"
     test "$(cat /proc/sys/net/ipv6/conf/all/forwarding)" = 1
 }

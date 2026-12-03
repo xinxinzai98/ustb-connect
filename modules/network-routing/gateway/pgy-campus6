@@ -86,7 +86,7 @@ ready() {
         prefix="$campus_prefix"
         own=$(ip -o -6 addr show dev eth0.2 scope global | awk '!/deprecated|tentative|dadfailed/ {split($4,a,"/");print a[1]}')
         test "$(printf '%s\n' "$own" | grep -c .)" = 1
-        case "$own" in "${campus_prefix%::/64}:"*) ;; *) return 1;; esac
+        ge_contains6 "$campus_prefix" "$own" || return 1
         gateway=$(ip -6 route show default | awk '/dev eth0.2 / {for(i=1;i<NF;i++)if($i=="via"){print $(i+1);exit}}')
         printf '%s\n' "$gateway" | grep -Eq '^fe80:[0-9a-f:]+$'
     fi

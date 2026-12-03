@@ -30,10 +30,10 @@ def main():
     checks=0
     with tempfile.TemporaryDirectory(prefix='central6-discovery-') as folder:
         path=Path(folder)
-        def run(now,mode='reconcile',overrides=None,ok=True):
+        def run(now,mode='reconcile',overrides=None,ok=True,scope='2001:db8:1234:1::'):
             data={**inputs,**(overrides or {})}
             for name,text in data.items():(path/name).write_text(text)
-            cmd=['awk','-v','mode='+mode,'-v','now='+str(now),'-v','own='+OWN,'-v','scope=2001:db8:1234:1','-v','denied_mac=02:00:00:00:00:30','-v','denied_ip=2001:db8:1234:1::30','-v','denied_alias=2001:db8:1234:1::31','-v','denied_name=protected']
+            cmd=['awk','-v','mode='+mode,'-v','now='+str(now),'-v','own='+OWN,'-v','scope='+scope,'-v','denied_mac=02:00:00:00:00:30','-v','denied_ip=2001:db8:1234:1::30','-v','denied_alias=2001:db8:1234:1::31','-v','denied_name=protected']
             for field,name in [('registry_out','next-registry'),('devices_out','next-devices'),('active_out','next-active'),('exclusions_out','next-excluded')]:
                 cmd+=['-v',field+'='+str(path/name)]
             cmd+=['-f',str(AWK)]+[str(path/x) for x in inputs]
@@ -44,6 +44,11 @@ def main():
             return {'report':json.loads(result.stdout),**{x:(path/('next-'+x)).read_text() for x in ['registry','devices','active','excluded']}}
         candidates=run(10000,'candidates')
         assert candidates=={'02:00:00:00:00:10 '+NAS,MAC+' '+PC}
+        checks+=1
+        compact = run(10000, 'candidates', {
+            key: value.replace('2001:db8:1234:1::', '2001:db8::') for key, value in inputs.items()
+        }, scope='2001:db8::')
+        assert compact == {candidate.replace('2001:db8:1234:1::', '2001:db8::') for candidate in candidates}
         checks+=1
         confirmed=inputs['neighbors'].replace(' STALE',' REACHABLE')
         first=run(10000,overrides={'neighbors':confirmed})

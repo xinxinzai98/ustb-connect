@@ -123,7 +123,7 @@ discover_devices() {
     ge_private "$destination/discovery.tsv" && ge_private "$destination/excluded-macs" ||
         ge_fail 'unprotected discovery registry or exclusion list'
     cp "$conf/devices" "$scratch/seed"
-    awk -v mode=candidates -v own="$own" -v scope="${campus_prefix%::/64}" -v denied_mac="$protected_mac" -v denied_ip="$protected_ip" -v denied_alias="$protected_alias" -v denied_name="$deny_name" -f /usr/libexec/owner-campus6-discovery.awk \
+    awk -v mode=candidates -v own="$own" -v scope="${campus_prefix%/64}" -v denied_mac="$protected_mac" -v denied_ip="$protected_ip" -v denied_alias="$protected_alias" -v denied_name="$deny_name" -f /usr/libexec/owner-campus6-discovery.awk \
         "$scratch/ports" "$scratch/fdb" "$scratch/leases" "$scratch/neighbors" "$scratch/routes" \
         "$destination/discovery.tsv" "$scratch/seed" "$destination/excluded-macs" "$scratch/confirmed" > "$scratch/candidates"
     # A unicast echo triggers ordinary neighbor validation even when a host blocks
@@ -140,7 +140,7 @@ discover_devices() {
     if [ "$refresh" = 1 ]; then sleep 6; fi
     ip -6 neigh show dev br-lan > "$scratch/neighbors"
     brctl showmacs br-lan > "$scratch/fdb"
-    awk -v mode=reconcile -v own="$own" -v scope="${campus_prefix%::/64}" -v denied_mac="$protected_mac" -v denied_ip="$protected_ip" -v denied_alias="$protected_alias" -v denied_name="$deny_name" -v now="$(date +%s)" \
+    awk -v mode=reconcile -v own="$own" -v scope="${campus_prefix%/64}" -v denied_mac="$protected_mac" -v denied_ip="$protected_ip" -v denied_alias="$protected_alias" -v denied_name="$deny_name" -v now="$(date +%s)" \
         -v registry_out="$destination/discovery.next" -v devices_out="$destination/devices.next" \
         -v active_out="$destination/discovery.active.next" -v exclusions_out="$destination/excluded-macs.next" \
         -f /usr/libexec/owner-campus6-discovery.awk \
@@ -162,9 +162,8 @@ device() {
     test "$mac" != "$protected_mac" || return 1
     case "$addr" in
         "$own"|"$protected_ip"|"$protected_alias") return 1;;
-        "${campus_prefix%::/64}:"*) ;;
-        *) return 1;;
     esac
+    ge_contains6 "$campus_prefix" "$addr" || return 1
     case "$slot" in 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15) ;; *) return 1;; esac
     test "$(canon6 "$addr")" = "$addr" || return 1
     first=$((18000+slot*32)); last=$((first+31))

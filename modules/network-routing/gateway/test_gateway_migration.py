@@ -1,4 +1,6 @@
 """Offline deployment and operator-control regressions."""
+import fcntl
+import hashlib
 import io
 import json
 import os
@@ -129,6 +131,166 @@ class MigrationTests(unittest.TestCase):
         subprocess.run(['/bin/sh','-n'],input=script,text=True,check=True)
         for action in ['status','enable','disable','rollback']:
             subprocess.run(['/bin/sh','-n'],input=control.command_for(action),text=True,check=True)
+
+    def test_b8_requires_targets_and_normalizes_scope_and_mac(self):
+        example = (ROOT/'examples/b8-campus6.conf.example').read_text()
+        text = re.sub(r'^targets=.*$', 'targets=   ', example, flags=re.M)
+        self.private('b8-campus6.conf', text)
+        rejected = self.shell('b8-campus6', 'apply')
+        self.assertIn('invalid targets', rejected.stderr)
+        self.assertFalse((self.path/'trace').exists())
+        text = re.sub(r'^prefix=.*$', 'prefix=2001:0DB8::/64', example, flags=re.M)
+        text = re.sub(r'^mac=.*$', 'mac=02:00:00:00:00:AB', text, flags=re.M)
+        self.private('b8-campus6.conf', text)
+        source = (ROOT/'b8-campus6').read_text().split('umask 077', 1)[0]
+        source += """
+test "$prefix" = 2001:db8::/64
+test "$mac" = 02:00:00:00:00:ab
+ge_contains6 "$prefix" 2001:db8::123
+! ge_contains6 "$prefix" 2001:db8:0:1::123
+! ge_value network6 2001:db8::1/64
+! ge_value network6 fd00::/64
+"""
+        result = subprocess.run(['/bin/sh', '-c', MOCK + source],
+                                env={**os.environ, 'CAMPUS_EGRESS_LIB_DIR':str(ROOT),
+                                     'CAMPUS_EGRESS_CONFIG_DIR':str(self.path)},
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_ssh_expands_known_hosts_path_without_connecting(self):
+        identity = self.private('fixture-key', 'synthetic fixture')
+        known = self.private('中文 %h "pins" file', 'synthetic fixture')
+        profile = self.private('ssh.json', json.dumps({
+            'host':'192.0.2.9', 'user':'example_admin', 'identity':str(identity), 'known_hosts':str(known),
+        }))
+        args = control.ssh_arguments(profile)
+        result = subprocess.run([args[0], '-G', *args[1:]], capture_output=True,
+                                text=True, check=True, timeout=5)
+        self.assertIn('userknownhostsfile ' + str(known), result.stdout.splitlines())
+        self.assertIn('stricthostkeychecking true', result.stdout.splitlines())
+
+    def test_validate_rejects_boolean_version_wrong_name_and_integer_addresses(self):
+        original = (ROOT/'examples/targets.example.json').read_text()
+        for field, value, site in [('version', True, False), ('name', 42, True),
+                                   ('relay_source', 123, False), ('dns6_upstreams', [1], False),
+                                   ('ipv4', [1], True)]:
+            with self.subTest(field=field):
+                data = json.loads(original)
+                data['campus_dns'] = True
+                (data['sites'][0] if site else data)[field] = value
+                target = self.private('targets.json', json.dumps(data))
+                with self.assertRaises(ValueError):
+                    control.validate(target)
+
+    def operator_script(self, script):
+        destinations = {
+            '/etc/a4-campus-egress':'', '/var/lock/a4-campus-control.lock':'/control.lock',
+            '/usr/sbin/a4-campus-egress':'/runtime', '/etc/init.d/a4-campus-egress':'/init',
+            '/etc/dnsmasq.d/a4-campus-upstream.conf':'/upstream.conf',
+            '/var/etc/dnsmasq.conf':'/dnsmasq.conf', '/etc/init.d/dnsmasq':'/restart',
+            '/etc/firewall.user':'/firewall.user', '/tmp/a4-campus-rollback':'/rollback',
+            '/var/run/a4-campus-egress.stopped':'/stopped', '/etc/hotplug.d/iface/99-a4-campus-egress':'/hotplug',
+        }
+        for old, suffix in destinations.items():
+            script = script.replace(old, str(self.path) + suffix)
+        return script
+
+    def run_operator(self, script, standins='', **env):
+        return subprocess.run(['/bin/sh', '-c', MOCK + standins + '\n' + self.operator_script(script)],
+                              env={**os.environ, 'TRACE':str(self.path/'trace'), **env},
+                              capture_output=True, text=True, timeout=5)
+
+    def executable(self, name, body):
+        target = self.private(name, '#!/bin/sh\n' + body)
+        target.chmod(0o700)
+        return target
+
+    def test_dns_write_failures_are_errors_even_in_conditionals(self):
+        incoming = {'version':1, 'sites':[], 'campus_dns':True}
+        previous = {**incoming, 'campus_dns':False}
+        self.executable('runtime', 'exit 0\n')
+        self.private('campus-upstream.conf', 'fixture')
+        for command in ('cp', 'mv'):
+            with self.subTest(command=command):
+                self.private('targets.json', json.dumps(previous))
+                self.private('trace', '')
+                (self.path/'upstream.conf').unlink(missing_ok=True)
+                standins = command + '() { case "$2" in *upstream.conf.*|*"/upstream.conf") return 5;; esac; command '+command+' "$@"; }\n'
+                result = self.run_operator(control.apply_command(incoming), standins)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(json.loads((self.path/'targets.json').read_text()), previous)
+                self.assertFalse((self.path/'upstream.conf').exists())
+                self.assertFalse(list(self.path.glob('upstream.conf.*')))
+
+    def test_dns_restart_failure_leaves_disable_unapplied(self):
+        self.private('targets.json', '{"version":1,"sites":[],"campus_dns":true}')
+        self.private('upstream.conf', 'original upstream')
+        self.executable('init', 'printf "unexpected init\\n" >> "$TRACE"\n')
+        self.executable('restart', 'printf "restart\\n" >> "$TRACE"\nexit 1\n')
+        result = self.run_operator(control.command_for('disable'), 'dnsmasq() { return 0; }\n')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual((self.path/'upstream.conf').read_text(), 'original upstream')
+        self.assertFalse((self.path/'disabled').exists())
+        self.assertEqual((self.path/'trace').read_text().splitlines(), ['restart', 'restart'])
+
+    def test_apply_restore_and_direct_runtime_rollback_share_lock(self):
+        previous = {'version':1, 'sites':[]}
+        self.private('targets.json', json.dumps(previous))
+        self.executable('runtime', 'printf "unexpected runtime\\n" >> "$TRACE"\n')
+        lock = self.private('control.lock', '')
+        self.private('rollback-to-runtime.conf', (ROOT/'examples/rollback-to-runtime.conf.example').read_text())
+        direct = (ROOT/'rollback-to-runtime.sh').read_text()
+        standins = 'flock() { command flock -n "$3"; }\n'
+        identity = self.private('fixture-key', 'synthetic fixture')
+        known = self.private('fixture-known-hosts', 'synthetic fixture')
+        profile = self.private('ssh.json', json.dumps({
+            'host':'192.0.2.9', 'user':'example_admin', 'identity':str(identity), 'known_hosts':str(known),
+        }))
+        source = self.private('local-targets.json', json.dumps(previous))
+        env = {'CAMPUS_EGRESS_LIB_DIR':str(ROOT), 'CAMPUS_EGRESS_CONFIG_DIR':str(self.path)}
+
+        def locked_ssh(args, *, input, **kwargs):
+            script = direct if input == control.command_for('rollback') else input
+            return self.run_operator(script, standins, **env)
+
+        for action, options in [('apply', ['--targets', str(source)]),
+                                ('restore', ['--backup', str(source)]), ('rollback', [])]:
+            with self.subTest(action=action), lock.open() as occupied:
+                fcntl.flock(occupied, fcntl.LOCK_EX)
+                status = control.main([action, '--ssh-config', str(profile), *options], run=locked_ssh)
+                self.assertEqual(status, 1)
+                self.assertFalse((self.path/'trace').exists())
+                self.assertFalse((self.path/'targets.previous.json').exists())
+
+    def test_runtime_rollback_restores_firewall_and_flags_on_route_failure(self):
+        self.private('targets.json', '{"version":1,"sites":[],"campus_dns":false}')
+        self.private('rollback-to-runtime.conf', (ROOT/'examples/rollback-to-runtime.conf.example').read_text())
+        (self.path/'backup').mkdir()
+        original = 'fixture installed firewall'
+        self.private('firewall.user', original)
+        self.private('backup/firewall.user', 'fixture legacy firewall')
+        self.private('backup/firewall-installed.sha256', hashlib.sha256(original.encode()).hexdigest()+'\n')
+        self.executable('init', 'printf "%s\\n" "$1" >> "$TRACE"\n')
+        standins = """
+ip() {
+    case "$*" in
+        '-4 route add '*)
+            test "$(cat "$FIREWALL")" = 'fixture legacy firewall' || return 8
+            printf 'legacy firewall observed\\n' >> "$TRACE"
+            return 7;;
+        *) return 0;;
+    esac
+}
+"""
+        result = self.run_operator((ROOT/'rollback-to-runtime.sh').read_text(), standins,
+                                   CAMPUS_EGRESS_LIB_DIR=str(ROOT), CAMPUS_EGRESS_CONFIG_DIR=str(self.path),
+                                   FIREWALL=str(self.path/'firewall.user'))
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertEqual((self.path/'firewall.user').read_text(), original)
+        self.assertFalse((self.path/'disabled').exists())
+        self.assertIn('legacy firewall observed', (self.path/'trace').read_text())
+        self.assertTrue((self.path/'trace').read_text().endswith('enable\nstart\n'))
+        self.assertFalse(list(self.path.glob('firewall.user.a4-restore.*')))
 
     def test_failed_catalog_apply_restores_previous_catalog(self):
         data = json.loads((ROOT/'examples/targets.example.json').read_text())
