@@ -1,0 +1,11 @@
+{
+  "owner_uid": 1000,
+  "enabled": false,
+  "interface": "en0",
+  "prefix": "2001:db8:1234:1::/64",
+  "lan_prefix": "192.0.2.0/24",
+  "gateway4": "192.0.2.1",
+  "campus_ipv4": "198.51.100.10",
+  "uid_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "address_mode": "auto"
+}

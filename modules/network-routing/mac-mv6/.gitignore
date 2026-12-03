@@ -1,0 +1,10 @@
+__pycache__/
+policy.json
+state.json
+last-probe.json
+original-ipv6.json
+address-settings.json
+installation.json
+*.lock
+events.log*
+launchd-error.log*

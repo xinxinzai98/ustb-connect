@@ -5,7 +5,7 @@
 | 方向 | 当前源码与归属 | 模块入口与部署约定 |
 | --- | --- | --- |
 | 跨平台桌面端 | 根目录 Electron 工程，`src/main.cjs` 是界面入口，`renderer/` 是渲染层，`src/headless.cjs` 与 `service/` 属于桌面系统后台 | 保留根目录构建和 Windows x64、macOS Apple silicon 的平台安装流程 |
-| 可选网络分流及 IPv6 后台 | 待迁入。桌面端现有 IPv6 检测和认证关联仍归桌面端 | 迁入后放在 `modules/network-routing/`，提供独立启动、停止、部署和恢复说明 |
+| 可选网络分流及 IPv6 后台 | [MacMV6Keeper 用户级后台](modules/network-routing/mac-mv6/README.md) 已迁入，网关脚本待迁入 | 在 `modules/network-routing/` 下维护各平台的独立部署说明 |
 | 无桌面界面的兼容重连工具 | [独立 Windows v0.5.2 和 OpenWrt 重连模块](modules/reconnect-cli/README.md) | `modules/reconnect-cli/` 提供命令入口及独立安装、更新和卸载说明 |
 
 每个独立模块随可审阅源码提交依赖、支持的平台、配置字段及脱敏示例、测试命令和部署说明。两个模块均可单独构建、安装、停止和卸载，无需桌面端或彼此。确需共用逻辑时，先说明接口、配置和状态的所有权。明确各自的凭据、状态和服务标识，以及与已有桌面后台同时运行时的处理方式。
