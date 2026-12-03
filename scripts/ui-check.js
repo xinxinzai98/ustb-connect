@@ -77,9 +77,9 @@ async (page) => {
   await page.locator('[data-page=diagnostics]').click();
   verify((await page.locator('.full-events').innerText()).includes('检测完成'),'逐轮结果已出现在运行记录');
   await page.screenshot({path:'output/playwright/logs.png',fullPage:true});
-  await page.locator('#switch-mode').click();
-  await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('隔离测试'));
-  verify((await status()).mode==='simulation','隔离预览阻止连接真实系统后台');
+  await page.locator('#switch-mode').waitFor({state:'hidden'});
+  const previewStatus=await status();
+  verify(previewStatus.preview===true&&previewStatus.mode==='simulation','后台连接入口隐藏，隔离预览保持模拟模式');
   await page.locator('[data-page=overview]').click();await page.setViewportSize({width:1020,height:720});
   verify(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'最小窗口无整页横向溢出');
   await page.screenshot({path:'output/playwright/minimum-window.png',fullPage:true});
