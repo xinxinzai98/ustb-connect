@@ -8,7 +8,7 @@ function appSource(executable=process.execPath){return process.platform==='darwi
 function shellQuote(value){return "'"+String(value).replace(/'/g,"'\\''")+"'";}
 function summary(){return {platform:process.platform,root:platform.machineRoot(),
   kind:process.platform==='win32'?'SYSTEM 开机任务':'macOS LaunchDaemon',
-  actions:['复制本应用后台到系统保护目录','创建仅本机可访问的后台控制通道','使用系统安全存储保存校园账号与无线密码','注册开机后台和独立停止入口；无线验证、是否自动监测由你在界面控制'],
+  actions:['复制本应用后台到系统保护目录','创建仅本机可访问的后台控制通道','使用系统安全存储保存你主动配置的密码；免密码 IPv6 维护无需填写校园密码','注册开机后台和独立停止入口；是否启用监测由你在界面控制'],
   caveat:process.platform==='darwin'?'FileVault 预启动解锁前，本应用尚不能运行。系统服务安装需要管理员授权。':'已有旧版脚本运行时会停止安装，保留旧版及其配置。'};}
 
 async function install({app,isPreview,openPath}) {

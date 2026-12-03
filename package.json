@@ -1,6 +1,6 @@
 {
   "name": "bkql-campus-connect",
-  "version": "1.0.0",
+  "version": "1.1.0-beta.4",
   "private": true,
   "description": "USTB campus network connection manager",
   "author": "USTB Connect",
@@ -25,17 +25,22 @@
       "nsis": "1.2.1"
     },
     "directories": {
-      "output": "../outputs/USTB-Connect-v1.0.0",
+      "output": "../outputs/USTB-Connect-v1.1.0-beta.4",
       "buildResources": "assets"
     },
     "files": [
       "src/**",
       "renderer/**",
       "service/**",
+      "!service/windows-relay/**",
+      "!**/mv6-endpoints.json",
       "assets/**",
       "package.json",
       "README.md",
-      "FLOW.md"
+      "FLOW.md",
+      "WINDOWS-MV6.zh-CN.md",
+      "DEVELOPMENT.md",
+      "examples/mv6-endpoints.example.json"
     ],
     "mac": {
       "category": "public.app-category.utilities",

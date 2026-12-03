@@ -72,5 +72,5 @@ Start-ScheduledTask -TaskName $taskName
 $stopSource=Join-Path $application 'resources\app\service\STOP-AUTO-RECONNECT.cmd'
 $publicDesktop=[Environment]::GetFolderPath('CommonDesktopDirectory')
 if($publicDesktop -and (Test-Path $stopSource)){Copy-Item -LiteralPath $stopSource -Destination (Join-Path $publicDesktop '停止北科自动联网.cmd') -Force}
-Write-Host 'BKQL 系统后台安装完成。现在返回界面，连接后台并导入账号，再选择是否开始监测。'
+Write-Host 'BKQL 系统后台安装完成。返回界面并连接后台；免密码 IPv6 维护先识别当前会话，账密自动重连才需要配置账号。'
 Write-Host '未主动登录校园网，未修改 Wi-Fi、DNS、路由或防火墙。'

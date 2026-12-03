@@ -8,7 +8,9 @@ function trayInformation(s={}){
   const backend=service.connected?(service.running===true?'运行中':service.running===false?'已停止':'状态待确认'):service.known?'状态待确认':'未连接';
   const account=available&&s.campus==='online'?(s.accounts||[]).find(a=>a.id===s.activeId):null;
   const pending=s.mode==='setup'?'未检查':'待确认';
-  const rows=[...(simulated?['内部测试数据']:[]),`后台服务：${backend}`,
+  const mv6=s.mv6;
+  const mv6Rows=mv6?.installed?[`本机 IPv6 维护：${mv6.enabled?'已启用':'已暂停'}`,`IPv6：${mv6.fresh?(mv6.ipv6Public===true?'已连通':mv6.ipv6Public===false?'未通过验证':'待确认'):'待确认'}`,`维护状态：${mv6.statusLabel}`]:[];
+  const rows=[...mv6Rows,...(mv6Rows.length?['— 校园账号登录服务 —']:[]),...(simulated?['内部测试数据']:[]),`后台服务：${backend}`,
     `${simulated?'测试监测':'自动重连'}：${available?(s.running?'运行中':'已停止'):'状态待确认'}`,
     `校园认证：${available?(labels[s.campus]||'待确认'):pending}`,
     `IPv4：${available?(labels[s.ipv4]||'待确认'):pending}`,

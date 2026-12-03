@@ -8,3 +8,6 @@
 .service-alert{margin-left:10px;color:#9a6121;font-weight:550}.mode-banner:has(.service-alert){flex-wrap:wrap}.event-detail{line-height:1.8}.field small,.help-card p,.switch-row p,.account-footnote{font-size:11px}.top-actions{gap:11px}
 
 #switch-mode[hidden]{display:none}
+
+.nav-item[hidden]{display:none}.mv6-details{grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)}.mv6-details .detail-row{align-items:flex-start}.mv6-details code{max-width:72%}.mv6-explanation{margin-top:18px;padding:22px}.mv6-explanation h3{font-size:13px;margin-bottom:12px}.mv6-explanation p{font-size:11px;line-height:1.9;color:var(--muted);margin-top:8px}
+.mv6-fixed-setting{margin-top:18px;padding:8px 22px 18px}.mv6-fixed-setting .switch-row{margin-bottom:14px}.mv6-fixed-setting code{font:10px SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere;color:#566982}.mv6-fixed-note{font-size:11px;line-height:1.8;color:var(--muted);margin-top:12px}

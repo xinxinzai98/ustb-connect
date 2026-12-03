@@ -25,7 +25,7 @@ function request(url,{method='GET',body='',family=4,localAddress='',address='',s
   if(localAddress&&net.isIP(localAddress)!==family)return Promise.reject(new Error('WrongAddressFamily'));
   return new Promise((resolve,reject)=>{
     let size=0;const chunks=[];
-    const options={method,family,localAddress:localAddress||undefined,signal,rejectUnauthorized:true,
+    const options={method,family,localAddress:localAddress||undefined,signal,rejectUnauthorized:true,agent:false,
       headers:{'Cache-Control':'no-cache, no-store','Accept-Encoding':'gzip, deflate, br'}};
     if(address)options.lookup=(_host,opts,callback)=>opts.all?callback(null,[{address,family}]):callback(null,address,family);
     if(body){options.headers['Content-Type']='application/x-www-form-urlencoded';options.headers['Content-Length']=Buffer.byteLength(body);}

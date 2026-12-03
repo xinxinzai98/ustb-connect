@@ -44,3 +44,9 @@ npm run preview
 ```
 
 为 USTB_TEST_POWERSHELL 配置 PowerShell 路径可执行桩函数测试。内部测试数据不能登记为真实无线或校园网验收通过。
+
+## Windows MV6 与 macOS 维护桥接
+
+`npm test` 使用假传输检验会话门控、状态、暂停和回退。PowerShell 可用时运行 `pwsh -NoProfile -NonInteractive -File tests/windows-mv6-native.ps1`，该脚本替换网络命令，仅演练固定地址和恢复。
+
+Windows 原生安装、SYSTEM 启动、固定与恢复、真实会话关联和 macOS 外部后台联调须分别现场验收。

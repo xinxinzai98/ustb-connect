@@ -19,6 +19,7 @@ vault.bin
 BKQL-Diagnostics-*.json
 USTB-Diagnostics-*.json
 service/wifi-macos-arm64
+service/windows-relay/
 WORKLOG.md
 
 # Generated packages and machine-local runtime files
@@ -32,3 +33,6 @@ outputs/
 status.json
 diagnostics.jsonl
 diagnostics.jsonl.*
+
+# Local MV6 endpoints
+mv6-endpoints.json

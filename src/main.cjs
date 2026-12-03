@@ -7,8 +7,11 @@ const installer=require('./installer.cjs');
 const {publicError,STATUSES}=require('./model.cjs');
 const {trayInformation}=require('./tray.cjs');
 const {draftData,desktopSnapshot,requireDesktopAction}=require('./desktop-state.cjs');
+const {MacMv6}=require('./mac-mv6.cjs');
+const {WindowsMv6Desktop}=require('./windows-mv6-desktop.cjs');
 
 const preview=process.argv.includes('--preview')||process.env.BKQL_UI_TEST==='1';
+const mv6=!preview&&process.platform==='win32'?new WindowsMv6Desktop():new MacMv6({platform:preview?'preview':process.platform});
 if(preview){
   const root=path.join(require('node:os').tmpdir(),`BKQL-Preview-${process.pid}`);
   fs.mkdirSync(root,{recursive:true,mode:0o700});app.setPath('userData',root);
@@ -16,19 +19,20 @@ if(preview){
 const assets=path.join(__dirname,'..','assets');
 let window,tray,engine,store,trayMetrics;let mode=preview?'simulation':'setup',lastSnapshot=null,quitting=false;let systemConnected=false,serviceSeen=false,systemRunning=null,serviceVersion=null;
 
-const extraMethods=new Set(['loadDemo','setScene','setMode','installationInfo','installBackend','importAccounts','exportDiagnostics','openLogFolder','syncDraft','stopAll']);
-function presentation(snapshot){return {...desktopSnapshot(snapshot,{mode,connected:systemConnected,preview}),platform:process.platform,arch:process.arch,version:app.getVersion(),statusLabels:STATUSES,preview,
+const extraMethods=new Set(['loadDemo','setScene','setMode','installationInfo','installBackend','importAccounts','exportDiagnostics','openLogFolder','syncDraft','stopAll','mv6Command','mv6OpenLog','mv6AddressOptions','mv6SetAddressMode','mv6EnrollSession','mv6AssociateOnce']);
+function presentation(snapshot){return {...desktopSnapshot(snapshot,{mode,connected:systemConnected,preview}),platform:process.platform,arch:process.arch,version:app.getVersion(),statusLabels:STATUSES,preview,mv6:mv6.snapshot(),
   service:{connected:systemConnected,known:serviceSeen,running:systemRunning,version:serviceVersion,compatible:serviceVersion===app.getVersion(),mode,installed:serviceSeen,kind:process.platform==='win32'?'SYSTEM 开机任务':'macOS LaunchDaemon'},
   mode,...(preview?{simulationScene:engine.transport.scene||'healthy',ui:{tray:trayMetrics}}:{})};}
 function publish(snapshot){lastSnapshot=presentation(snapshot);window?.webContents.send('bkql:state',lastSnapshot);return lastSnapshot;}
-function observedService(value){serviceVersion=value.version||'legacy';systemConnected=value.version===app.getVersion()&&value.mode!=='simulation';serviceSeen=true;systemRunning=systemConnected?value.running:null;return value;}
-async function status(){if(mode==='system'){try{return publish(observedService(await call('status')));}catch{systemConnected=false;systemRunning=null;return publish(lastSnapshot||engine.snapshot());}}return publish(engine.snapshot());}
+function observedService(value){serviceVersion=value.version||'legacy';systemConnected=value.version===app.getVersion()&&value.mode!=='simulation';serviceSeen=true;systemRunning=systemConnected?value.running:null;mv6.observed?.(value,systemConnected);return value;}
+async function status(){if(mode==='system'){try{return publish(observedService(await call('status')));}catch{systemConnected=false;systemRunning=null;mv6.disconnected?.();return publish(lastSnapshot||engine.snapshot());}}return publish(engine.snapshot());}
 async function stopAll(){
   const includeService=!preview&&(serviceSeen||Boolean(require('./platform.cjs').connectionInfo()));
-  const result=await stopMonitoring(engine,{includeService,serviceCall:()=>call('stop',{},undefined,{timeout:10000})});
+  const [result,mv6Result]=await Promise.all([stopMonitoring(engine,{includeService,serviceCall:()=>call('stop',{},undefined,{timeout:10000})}),mv6.pauseIfInstalled()]);
+  result.ok=result.ok&&mv6Result.ok;
   if(result.systemState==='stopped')observedService(result.systemSnapshot);
-  if(result.systemState==='unconfirmed'){systemConnected=false;systemRunning=null;}
-  const message=!result.ok?'未能确认全部监测已停止。请检查后台服务或使用桌面停止入口。':preview?'内部测试监测已停止。':includeService?'自动重连监测已停止。':'当前未连接后台服务，本机没有正在执行的网络操作。';
+  if(result.systemState==='unconfirmed'){systemConnected=false;systemRunning=null;mv6.disconnected?.();}
+  const message=!result.ok?'未能确认全部监测已停止。请检查后台服务或使用桌面停止入口。':mv6Result.requested?'本机 IPv6 维护与已连接的自动重连监测均已停止。':preview?'内部测试监测已停止。':includeService?'自动重连监测已停止。':'当前未连接后台服务，本机没有正在执行的网络操作。';
   return {ok:result.ok,message,snapshot:publish(mode==='system'&&result.systemSnapshot?result.systemSnapshot:mode==='system'?lastSnapshot:engine.snapshot())};
 }
 
@@ -84,6 +88,25 @@ async function handle(method,body){
   if(!METHODS.has(method)&&!extraMethods.has(method))throw new Error('操作不支持');
   if(method==='status')return status();
   if(method==='stopAll')return stopAll();
+  if(method==='mv6Command'){const result=await mv6.command(body.action);return {...result,desktop:await status()};}
+  if(method==='mv6EnrollSession'||method==='mv6AssociateOnce'){
+    if(preview||process.platform!=='win32'||!systemConnected)throw new Error('请先连接 Windows 系统后台');
+    const result=method==='mv6EnrollSession'?await mv6.enroll(body):await mv6.associateOnce(body);
+    return {...result,desktop:await status()};
+  }
+  if(method==='mv6AddressOptions')return mv6.addressOptions(body);
+  if(method==='mv6SetAddressMode'){
+    if(body.confirm!==true)throw new Error('需要确认固定地址的系统修改范围');
+    return mv6.prepareAddressChange(body.mode,body.address,{openPath:shell.openPath,folder:path.join(app.getPath('userData'),'installer')});
+  }
+  if(method==='mv6OpenLog'){
+    if(!mv6.snapshot().installed)throw new Error('本机 IPv6 维护尚未配置');
+    let file;
+    if(process.platform==='win32'){
+      const data=await mv6.diagnostics();file=path.join(app.getPath('userData'),'mv6-diagnostics.json');fs.writeFileSync(file,JSON.stringify(data,null,2),{mode:0o600});
+    }else file=mv6.logFile();
+    const error=await shell.openPath(file);if(error)throw new Error('本机 IPv6 日志暂不可打开');return {opened:true};
+  }
   if(method==='loadDemo')return demo();
   if(method==='setScene'){if(!preview||mode!=='simulation')throw new Error('此功能仅供内部隔离测试。');engine.transport.setScene(body.scene);engine.state.failures=0;await engine.check({readOnly:true,refreshStats:true});return status();}
   if(method==='setMode'){
@@ -158,7 +181,7 @@ else{
     else if(require('./platform.cjs').connectionInfo()){
       try{const value=observedService(await call('status'));if(systemConnected){mode='system';publish(value);}else publish(engine.snapshot());}catch{publish(engine.snapshot());}
     }
-    setInterval(async()=>{if(mode==='system'||serviceSeen){try{const value=observedService(await call('status'));publish(mode==='system'?value:engine.snapshot());}catch{systemConnected=false;systemRunning=null;if(lastSnapshot)publish(mode==='system'?lastSnapshot:engine.snapshot());}}},3000).unref();
+    setInterval(async()=>{if(mode==='system'||serviceSeen){try{const value=observedService(await call('status'));publish(mode==='system'?value:engine.snapshot());}catch{systemConnected=false;systemRunning=null;mv6.disconnected?.();if(lastSnapshot)publish(mode==='system'?lastSnapshot:engine.snapshot());}}else if(!preview&&(mv6.snapshot().installed))publish(engine.snapshot());},3000).unref();
     powerMonitor.on('resume',()=>{if(mode==='simulation'&&engine.state.running)setTimeout(()=>engine.check(),3000);});
     app.on('activate',show);
   }).catch(()=>{dialog.showErrorBox('北科校园联网启动失败','无法加载本机配置或安全存储。请检查系统权限后重试；尚未提交校园网认证。');app.quit();});

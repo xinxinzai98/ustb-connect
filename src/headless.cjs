@@ -7,6 +7,7 @@ const {CampusTransport}=require('./transport.cjs');
 const {MachineStore,atomic,recentLogs}=require('./store.cjs');
 const {machineRoot}=require('./platform.cjs');
 const {serve}=require('./control.cjs');
+const {WindowsMv6}=require('./windows-mv6.cjs');
 
 async function main(){
   if(process.platform==='darwin'&&process.getuid()!==0)throw new Error('系统后台需要 root 身份');
@@ -17,6 +18,7 @@ async function main(){
   const bootEpoch=Date.now()-os.uptime()*1000;
   const sameBoot=typeof data.runtime?.bootEpoch==='number'&&Math.abs(data.runtime.bootEpoch-bootEpoch)<60000;
   const engine=new Engine({transport:new CampusTransport(),data,persist:async value=>store.save({...value,runtime:{...value.runtime,bootEpoch}})});
+  const mv6=process.platform==='win32'?new WindowsMv6({root,legacyRunning:()=>engine.state.running||Boolean(engine.busy)}):null;
   const logs=path.join(root,'diagnostics.jsonl');
   engine.logs=recentLogs(logs);
   engine.on('log',record=>{
@@ -24,11 +26,12 @@ async function main(){
     fs.appendFileSync(logs,JSON.stringify(record)+'\n',{mode:0o600});
   });
   engine.on('change',state=>atomic(path.join(root,'status.json'),JSON.stringify({time:Date.now(),version:require('../package.json').version,pid:process.pid,status:state.status,running:state.running,campus:state.campus,ipv4:state.ipv4,ipv6:state.ipv6,lastCheckedAt:state.lastCheckedAt})));
-  const server=await serve(engine,{token});
+  const server=await serve(engine,{token,mv6});
   if(data.runtime?.running&&(data.settings?.startOnBoot||sameBoot))await engine.start();
   else engine.changed();
+  if(mv6?.policy.enabled){mv6.startTimer();void mv6.cycle().catch(()=>{});}
   const heartbeat=setInterval(()=>engine.changed(),30000);heartbeat.unref();
-  const exit=async()=>{engine.dispose();await engine.save();server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),2000).unref();};
+  const exit=async()=>{mv6?.dispose();engine.dispose();await engine.save();server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),2000).unref();};
   process.once('SIGTERM',exit);process.once('SIGINT',exit);
 }
 

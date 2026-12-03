@@ -25,7 +25,7 @@ const paths={
 const icon=name=>`<svg viewBox="0 0 24 24" aria-hidden="true">${paths[name]||paths.info}</svg>`;
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $=selector=>document.querySelector(selector);
-const labels={overview:'网络状态',wifi:'无线网络',accounts:'校园网账号',settings:'重连设置',diagnostics:'运行日志'};
+const labels={overview:'网络状态',mv6:'IPv6 维护',wifi:'无线网络',accounts:'校园网账号',settings:'重连设置',diagnostics:'运行日志'};
 const known={online:['已连通','green'],offline:['未登录','orange'],unknown:['待确认',''],notChecked:['未检查',''],noAddress:['未获地址',''],unavailable:['不可达','orange'],intercepted:['认证拦截','orange'],dns:['解析异常','orange'],tlsError:['证书异常','red'],toolError:['检测异常','red']};
 const reasons={credential:'账密需更新',quota:'额度不足',restricted:'账号不可用'};
 const scenes={healthy:'正常连接',campusOffline:'校园认证掉线',ipv4Failure:'IPv4 出站失败',ipv6Intercepted:'IPv6 尚未关联',badPassword:'主账号密码失效',quota:'主账号额度不足',dns:'DNS 解析异常',wifiDown:'Wi-Fi 断开',rateLimited:'校园认证频控',deviceLimit:'在线设备达到上限',htmlReply:'认证响应格式变化后恢复',unmanagedAccount:'在线账号不在配置列表',authUnavailable:'认证状态无法确认'};
@@ -38,7 +38,7 @@ function stamp(value){return value?new Date(value).toLocaleString('zh-CN',{hour1
 function mb(value){if(value===null||value===undefined)return ['—',''];return [Number(value).toLocaleString('zh-CN',{maximumFractionDigits:2}),'MB'];}
 function toast(message,error=false){const t=$('#toast');t.textContent=message;t.className='toast visible'+(error?' error':'');clearTimeout(toast.timer);toast.timer=setTimeout(()=>t.className='toast',4300);}
 async function invoke(method,body={}){try{return await api.invoke(method,body);}catch(error){toast(String(error.message).replace(/^Error invoking remote method '[^']+': Error: /,''),true);throw error;}}
-function use(value){if(!value||!value.settings)return;if(firstState&&!value.settings.ssid)page='wifi';firstState=false;state=value;snapshotAt=Date.now();render();}
+function use(value){if(!value||!value.settings)return;if(firstState)page=value.mv6?.installed?'mv6':!value.settings.ssid?'wifi':page;firstState=false;state=value;snapshotAt=Date.now();render();}
 function active(){return liveState()&&state.campus==='online'?state.accounts.find(a=>a.id===state.activeId):null;}
 function accountCaption(account){
   const attempt=state.accounts.find(a=>a.id===state.loginAccountId);
@@ -66,6 +66,39 @@ function detailText(row){
 }
 function heading(title,description,buttons=''){return `<div class="page-heading"><div><h1>${title}</h1><p>${description}</p></div><div class="heading-actions">${buttons}</div></div>`;}
 function button(action,label,symbol,kind='secondary',extra=''){return `<button class="button ${kind}" data-action="${action}" ${extra}>${symbol?icon(symbol):''}${label}</button>`;}
+function mv6Page(){
+  const m=state.mv6||{},good=m.fresh&&m.ipv6Public===true,win=state.platform==='win32';
+  const wifiOnly=!win&&m.wifiOnly===true;
+  const disabled=!m.installed||m.busy||m.status==='Unavailable'||win&&!m.configured?'disabled':'';
+  const endpointsUnavailable=win&&['EndpointsMissing','EndpointsInvalid'].includes(m.status);
+  const probeDisabled=disabled||endpointsUnavailable?'disabled':'';
+  const setup=win?`<section class="card mv6-explanation"><h3>本机免密码维护</h3><p>先连接已认证的校园网络，再识别本机网卡与当前登录会话。初始化不提交认证；账号密码重连与免密码维护不能同时运行。</p>${!m.installed?button('install-info','安装 / 更新系统后台','settings')+button('switch-mode','连接后台','refresh'):button('mv6-enroll',m.configured?'重新识别当前会话':'识别当前会话','refresh','secondary',m.busy||m.enabled||m.addressMode==='fixed'||endpointsUnavailable?'disabled':'')}${m.installed&&m.configured?button('mv6-once','关联本机一次','shield','secondary',!m.enabled||!m.fresh||m.busy||m.protected?'disabled':''):''}</section>`:'';
+  const connectivity=value=>`<span class="tag ${m.fresh&&value===true?'green':m.fresh&&value===false?'orange':''}">${!m.fresh?'待确认':value===true?'验证通过':value===false?'未通过验证':'待确认'}</span>`;
+  const description=win?'沿用已登录的校园会话，无需填写账号密码。':'随 Wi-Fi 自动获取 IPv6，后台检测公网连通性。';
+  const controllerText=wifiOnly?'当前 Wi-Fi 每 '+(m.intervalSeconds||60)+' 秒检测 IPv6 公网连通性。':'每 '+(m.intervalSeconds||60)+' 秒巡检，已配置的校园会话按规则维护认证。';
+  const campusDetails=wifiOnly
+    ? '<div class="detail-row"><span>校园认证</span><span>当前 Wi-Fi 仅巡检</span></div>'
+    : `<div class="detail-row"><span>校园登记地址</span><code>${esc(m.boundIpv6||'尚未读取')}</code></div><div class="detail-row"><span>关联尝试 / 恢复次数</span><code>${esc(m.associations??'—')} / ${esc(m.restores??'—')}</code></div><div class="detail-row"><span>认证间隔</span><code>最短 1 小时</code></div>`;
+  return heading('IPv6 维护',description,button('mv6-probe','只读检测','refresh','secondary',probeDisabled)+button('mv6-log','查看日志','logs','secondary',m.installed?'':'disabled'))+setup+
+    `<div class="overview-grid"><section class="card connection-card"><div class="row-between"><span class="card-kicker">${wifiOnly?'当前 Wi-Fi':'本机真实网络'}</span><span class="tag ${good?'green':''}">${m.fresh?'已读取后台检测':'等待有效检测'}</span></div><div class="connection-status"><div class="status-mark ${good?'':'warning'}">${icon(good?'check':'info')}</div><div><h2>${esc(m.statusLabel||'本机维护尚未配置')}</h2><p>${good?'公网回显与本机出站地址匹配。':'检测会核对公网回显与本机出站地址。'}HTTPS 证书校验保持开启。</p></div></div><div class="network-path">${wifiOnly?'':`<div class="path-node">IPv4 ${connectivity(m.ipv4Public)}</div><span class="path-line"></span>`}<div class="path-node">IPv6 ${connectivity(m.ipv6Public)}</div></div></section><section class="card controller-card"><div class="row-between"><h3>自动维护</h3><span class="tag ${m.enabled?'green':''}">${m.enabled?'已启用':'已暂停'}</span></div><p class="controller-text">${esc(controllerText)}关闭窗口后继续运行。</p>${button(m.enabled?'mv6-pause':'mv6-resume',m.enabled?'暂停 IPv6 维护':'恢复 IPv6 维护',m.enabled?'pause':'play',m.enabled?'secondary':'primary',m.enabled?disabled:probeDisabled)}<div class="controller-footer"><span>最近检测</span><span>${m.checkedAt?time(m.checkedAt):'尚未检测'}</span></div></section></div>`+
+    `<section class="card network-detail mv6-details"><div class="detail-row"><span>本机出站 IPv6</span><code>${esc(m.targetIpv6||'尚未读取')}</code></div><div class="detail-row"><span>网络接口</span><code>${esc(m.interface||'—')}</code></div>${campusDetails}<div class="detail-row"><span>最近有效检测</span><code>${m.checkedAt?stamp(m.checkedAt):'尚未检测'}</code></div></section>`+
+    (wifiOnly?'':`<section class="card mv6-fixed-setting"><label class="switch-row"><div><strong>固定当前校园网 IPv6</strong><p>${win?'使用本机已有的非临时地址，保存目标网卡原配置，再设为手动 IPv6。':'使用本机已有的非临时地址，并将当前 Wi-Fi 网络服务的 IPv6 配置为手动。'}</p></div><input id="mv6-fixed-toggle" type="checkbox" class="switch" aria-label="固定当前校园网 IPv6" ${m.addressMode==='fixed'?'checked':''} ${m.addressMode==='fixed'?disabled:probeDisabled}></label><div class="row-between"><span class="tag ${m.fixedActive?'green':m.addressMode==='fixed'?'orange':''}">${m.addressMode==='fixed'?(m.fixedActive?'固定出站已验证':'固定地址等待验证'):'自动跟随系统出站地址'}</span><code>${esc(m.fixedIpv6||'尚未选择固定地址')}</code></div><p class="mv6-fixed-note">${win?'由已授权的系统后台执行，设置会保留到重启后。':'需要管理员验证，设置会保留到重启后。'}切换其他网络或学校更换前缀时，请关闭固定并恢复自动获取。</p>${m.addressSetting?.status==='pending'?'<p class="mv6-fixed-note">正在等待系统设置完成，请处理已打开的设置窗口。</p>':m.addressSetting?.status==='failed'?'<p class="mv6-fixed-note">上次设置没有完整确认，请查看设置窗口结果；不会据此显示已固定。</p>':''}${m.canRestoreAutomatic&&m.addressMode!=='fixed'?button('mv6-restore-auto','恢复原自动获取设置','refresh','secondary',disabled):''}</section>`)+
+    (wifiOnly?'':`<section class="card mv6-explanation"><h3>当前登录会话与 IPv6</h3><p>校园登记地址可能显示同账号的其他地址。本机外网验证正常时保持连接；本机失效且登记为其他地址时暂停新关联，避免反复抢绑。</p><p>此页控制本机已有的 IPv6 维护。无线配置和校园账号密码登录仍在原有页面独立管理。维护操作不修改系统代理设置。</p></section>`);
+}
+async function configureMv6Address(fixed){
+  const win=state.platform==='win32';
+  let options=null;
+  if(fixed){
+    options=await invoke('mv6AddressOptions');
+    if(!options.candidates.length){toast('当前没有可固定的本机非临时 IPv6。',true);return;}
+  }
+  const selection=fixed?`<label class="field"><span>固定地址</span><select id="mv6-fixed-address">${options.candidates.map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join('')}</select></label><p>网络服务：${esc(options.service)}；前缀长度：${esc(options.prefixLength)}；网关：${esc(options.gateway)}。</p>`:'';
+  const details=fixed?`<p>将当前${win?'网卡':' Wi-Fi 网络服务'}的 IPv6 改为手动，固定使用所选地址。设置跨重启保留；切换其他网络前须关闭固定。IPv6 连接可能短暂中断。</p>`:'<p>恢复本工具保存的原 IPv6 自动获取设置，并让维护程序重新跟随系统出站地址。IPv6 连接可能短暂中断。</p>';
+  confirmBox(fixed?'固定当前校园网 IPv6？':'恢复 IPv6 自动获取？',selection+details+`<p>${win?'由已安装的系统后台执行，只修改选中网卡的 IPv6 地址与 IPv6 默认路由，并保存恢复记录。':'会打开系统设置脚本，管理员密码只在本机终端中输入。'}不修改 IPv4、无线连接、DNS 或代理。本步骤不提交校园认证；后续认证仍受原有保护与冷却限制。</p>`,async()=>{
+    const address=fixed?$('#mv6-fixed-address').value:undefined;
+    const r=await invoke('mv6SetAddressMode',{confirm:true,mode:fixed?'fixed':'auto',address});toast(r.message);if(win)use(await invoke('status'));
+  },fixed?'请求固定设置':'恢复自动获取');
+}
 function eventRows(full=false){
   const list=state.logs.filter(x=>logFilter==='all'||x.level===logFilter).slice(full?-100:-4).reverse();
   if(!list.length)return '<div class="empty-inline">暂无运行日志，完成检测后将显示相关记录。</div>';
@@ -115,10 +148,16 @@ function render(){
   $('#switch-mode').innerHTML='连接后台服务'+icon('arrow');$('#switch-mode').hidden=state.preview||state.service.connected;
   const banner=$('#mode-banner');banner.className='mode-banner'+(state.service.connected?' system':' disconnected');
   banner.innerHTML=state.preview?`${icon('flask')}<div><strong>内部隔离测试</strong><span>当前为开发测试数据，不提交校园认证。</span></div>`:state.service.connected?`${icon('shield')}<div><strong>后台服务已连接</strong><span>关闭窗口后仍继续运行。需要停止时，请选择“停止全部监测”。</span></div>`:`${icon('info')}<div><strong>${state.mode==='setup'?'后台服务未连接':'后台服务连接中断'}</strong><span>${state.mode==='setup'?'请在重连设置安装并连接后台服务，再验证无线网络并启用自动重连。':'当前网络、账号及用量尚未确认，请重新连接后台服务。'}</span></div>`;
+  $('#mv6-nav').hidden=!state.mv6?.supported;
+  if(page==='mv6'){
+    const m=state.mv6||{};$('#mode-label').textContent='本机 IPv6 维护';$('#sidebar-mode').textContent=m.installed?(m.enabled?'IPv6 维护已启用':'IPv6 维护已暂停'):'IPv6 维护未配置';$('#switch-mode').hidden=true;
+    banner.className='mode-banner'+(m.fresh?' system':' disconnected');
+    banner.innerHTML=`${icon('shield')}<div><strong>当前校园会话 · 免密码维护</strong><span>${!m.installed?(state.platform==='win32'?'请安装并连接新版系统后台。':'此 Mac 尚未配置独立 IPv6 维护。'):state.platform==='win32'&&!m.configured?'请先识别当前校园会话，免密码维护默认关闭。':!m.enabled?'IPv6 维护已暂停。当前网络保持连接，可在此恢复维护。':m.fresh?'本机维护状态已更新。关闭界面不影响后台；“停止全部监测”也会暂停 IPv6 维护。':'本机后台状态待确认，可先执行只读检测。'}</span></div>`;
+  }
   document.querySelectorAll('.nav-item').forEach(el=>el.classList.toggle('active',el.dataset.page===page));
   if((page==='settings'&&policyDirty)||(page==='wifi'&&wifiDirty))return;
-  $('#view').innerHTML=page==='overview'?overview():page==='wifi'?wifiPage():page==='accounts'?accounts():page==='settings'?settingsPage():diagnostics();
-  $('#version-label').textContent='v'+state.version;hydrate();countdown();
+  $('#view').innerHTML=page==='mv6'?mv6Page():page==='overview'?overview():page==='wifi'?wifiPage():page==='accounts'?accounts():page==='settings'?settingsPage():diagnostics();
+  $('#version-label').textContent='v'+state.version+(state.mv6?.supported?' · MV6 本机版':'');hydrate();countdown();
 }
 function hydrate(){document.querySelectorAll('[data-icon]').forEach(el=>{if(!el.firstElementChild)el.innerHTML=icon(el.dataset.icon);});}
 function countdown(){if(!state)return;const el=$('#countdown');if(!el)return;const now=state.time+(Date.now()-snapshotAt)*(state.preview?10:1);const remaining=Math.max(0,Math.ceil(((state.nextCheckAt||now)-now)/1000));el.textContent=!liveState()?'等待连接后台服务':state.running?(state.busy?'正在检测…':`下次检查 ${remaining} 秒`):'已停止监测';}
@@ -145,6 +184,19 @@ document.addEventListener('click',async event=>{
   const target=event.target.closest('[data-action]');if(!target||target.disabled)return;
   const action=target.dataset.action,id=target.dataset.id;
   try{
+    if(action==='mv6-enroll'){
+      const o=await invoke('mv6AddressOptions',{enroll:true});
+      return confirmBox('识别当前校园会话？',`<p>网卡：${esc(o.service)}；本机出站地址：<code>${esc(o.defaultIpv6)}</code>。</p><p>仅记录这台 Windows 的网卡、网络范围和已登录会话。无需校园密码，不提交认证，不修改网络。确认后仍需手动启用维护。</p>`,async()=>{const r=await invoke('mv6EnrollSession',{guid:o.guid,confirm:true});use(r.desktop);toast(r.message);},'识别本机会话');
+    }
+    if(action==='mv6-once'){
+      const m=state.mv6;
+      return confirmBox('将当前会话关联到本机一次？',`<p>本机：<code>${esc(m.targetIpv6)}</code><br>校园登记：<code>${esc(m.boundIpv6)}</code></p><p>将通过校方正常 mv6 入口提交一次免密码关联，可能影响同账号其他设备的 IPv6。仍遵守最短一小时的提交间隔；登记地址变化时取消，结果不明时停止重试。</p>`,async()=>{const r=await invoke('mv6AssociateOnce',{confirm:true,expectedBound:m.boundIpv6,target:m.targetIpv6});use(r.desktop);toast(r.message);},'关联本机一次');
+    }
+    if(['mv6-probe','mv6-pause','mv6-resume'].includes(action)){
+      target.disabled=true;const r=await invoke('mv6Command',{action:action.slice(4)});use(r.desktop);toast(r.message);return;
+    }
+    if(action==='mv6-log'){await invoke('mv6OpenLog');return;}
+    if(action==='mv6-restore-auto'){await configureMv6Address(false);return;}
     if(action==='add-account')return showAccount();
     if(action==='edit-account')return showAccount(id);
     if(action==='close-account'){$('#account-form').elements.password.value='';$('#account-dialog').close();return;}
@@ -173,6 +225,10 @@ document.addEventListener('click',async event=>{
   }catch{}finally{if(target.isConnected)target.disabled=false;}
 });
 document.addEventListener('change',async event=>{
+  if(event.target.id==='mv6-fixed-toggle'){
+    const requested=event.target.checked;event.target.checked=state.mv6?.addressMode==='fixed';
+    try{await configureMv6Address(requested);}catch{}return;
+  }
   if(event.target.id==='scenario'){try{use(await invoke('setScene',{scene:event.target.value}));}catch{}return;}
   if(event.target.closest('#settings-form'))policyDirty=true;
   if(event.target.closest('#wifi-form')){wifiDirty=true;if(event.target.name==='security')$('#wifi-form [name=password]').disabled=event.target.value==='open';document.querySelector('[data-action=verify-wifi]').disabled=true;}

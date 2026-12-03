@@ -6,16 +6,34 @@ const path=require('node:path');
 const platform=require('./platform.cjs');
 const {publicError}=require('./model.cjs');
 
-const METHODS=new Set(['status','check','login','start','stop','settings','upsertAccount','removeAccount','reorderAccounts','retryAccount','saveWifi','verifyWifi','diagnostics']);
+const METHODS=new Set(['status','check','login','start','stop','settings','upsertAccount','removeAccount','reorderAccounts','retryAccount','saveWifi','verifyWifi','diagnostics','mv6Options','mv6Enroll','mv6Probe','mv6Pause','mv6Resume','mv6Fixed','mv6AssociateOnce','mv6Diagnostics']);
 
-async function dispatch(engine,method,body={}) {
+async function dispatch(engine,method,body={},mv6=null) {
   if(!METHODS.has(method))throw new Error('操作不支持');
+  if(method.startsWith('mv6')){
+    if(!mv6)throw new Error('系统后台不支持本机 IPv6 维护，请更新后台');
+    switch(method){
+      case 'mv6Options':return mv6.options(body);
+      case 'mv6Enroll':return mv6.enroll(body);
+      case 'mv6Probe':return mv6.cycle(true);
+      case 'mv6Pause':return mv6.pause();
+      case 'mv6Resume':return mv6.resume();
+      case 'mv6Fixed':return mv6.fixed(body);
+      case 'mv6AssociateOnce':return mv6.associateOnce(body);
+      case 'mv6Diagnostics':return mv6.diagnostics();
+    }
+  }
+  if(mv6?.policy.enabled&&['start','login','verifyWifi'].includes(method))throw new Error('请先暂停免密码 IPv6 维护，再使用账号密码重连');
   switch(method){
-    case 'status':return engine.snapshot();
+    case 'status':return {...engine.snapshot(),...(mv6?{mv6:mv6.snapshot()}: {})};
     case 'check':return engine.beginCheck({readOnly:true,refreshStats:body.refreshStats===true});
     case 'login':return engine.beginCheck({manualLogin:true});
     case 'start':return engine.start();
-    case 'stop':return engine.stop();
+    case 'stop':{
+      const result=await Promise.allSettled([engine.stop(),mv6?Promise.resolve().then(()=>mv6.pause()):Promise.resolve(null)]);
+      if(result.some(r=>r.status==='rejected'))throw new Error('后台暂停状态未完整确认，请检查运行日志');
+      return {...result[0].value,...(mv6?{mv6:result[1].value}: {})};
+    }
     case 'settings':return engine.configure(body);
     case 'upsertAccount':return engine.upsert(body);
     case 'removeAccount':return engine.remove(String(body.id));
@@ -38,7 +56,7 @@ async function stopMonitoring(engine,{serviceCall=call,includeService=true}={}){
     systemSnapshot:systemState==='stopped'?targets[1].value:null};
 }
 
-function serve(engine,{token,port=28763,host='127.0.0.1',onError=()=>{}}={}) {
+function serve(engine,{token,port=28763,host='127.0.0.1',onError=()=>{},mv6=null}={}) {
   if(!/^[a-f0-9]{64}$/.test(token)||host!=='127.0.0.1')throw new Error('后台控制通道配置无效');
   let mutating=false;
   const server=http.createServer(async(req,res)=>{
@@ -54,10 +72,10 @@ function serve(engine,{token,port=28763,host='127.0.0.1',onError=()=>{}}={}) {
       for await(const chunk of req){size+=chunk.length;if(size>65536)throw new Error('请求过大');chunks.push(chunk);}
       const body=JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');
       // Stop is never queued behind a slow account/settings write.
-      const write=!['status','diagnostics','stop'].includes(method);
+      const write=!['status','diagnostics','stop','mv6Pause','mv6Diagnostics'].includes(method);
       if(write&&mutating){res.writeHead(409);res.end('{"error":"正在处理上一项操作"}');return;}
       if(write)mutating=true;
-      try{const result=await dispatch(engine,method,body);res.end(JSON.stringify({result}));}
+      try{const result=await dispatch(engine,method,body,mv6);res.end(JSON.stringify({result}));}
       finally{if(write)mutating=false;}
     }catch(error){onError();if(!res.headersSent)res.writeHead(400);res.end(JSON.stringify({error:publicError(error)}));}
   });
