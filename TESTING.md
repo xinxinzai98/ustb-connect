@@ -50,3 +50,9 @@ npm run preview
 `npm test` 使用假传输检验会话门控、状态、暂停和回退。PowerShell 可用时运行 `pwsh -NoProfile -NonInteractive -File tests/windows-mv6-native.ps1`，该脚本替换网络命令，仅演练固定地址和恢复。
 
 Windows 原生安装、SYSTEM 启动、固定与恢复、真实会话关联和 macOS 外部后台联调须分别现场验收。
+
+## 强制 IPv6
+
+`npm test` 使用合成出口、SSH 和系统命令替身，覆盖外部配置、固定主机密钥、两个 Mac 出口、Windows 双栈路由就绪、重复启动、失败及停止清理。POSIX 上另用替身执行 Mac 授权 shell，检查代理快照恢复和临时目录清理。
+
+`python3 -B -m unittest discover -s tests -p test_ipv4_connect.py` 验证 IPv4 CONNECT 的回环服务逻辑、目标限制及双向传输，使用内存流和 DNS 桩。真实 SSH、UAC、内核 TUN、网卡路由与签名需要各平台原生验收。

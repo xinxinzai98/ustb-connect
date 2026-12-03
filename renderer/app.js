@@ -25,7 +25,7 @@ const paths={
 const icon=name=>`<svg viewBox="0 0 24 24" aria-hidden="true">${paths[name]||paths.info}</svg>`;
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $=selector=>document.querySelector(selector);
-const labels={overview:'网络状态',mv6:'IPv6 维护',wifi:'无线网络',accounts:'校园网账号',settings:'重连设置',diagnostics:'运行日志'};
+const labels={overview:'网络状态',mv6:'IPv6 维护',force6:'强制 IPv6',wifi:'无线网络',accounts:'校园网账号',settings:'重连设置',diagnostics:'运行日志'};
 const known={online:['已连通','green'],offline:['未登录','orange'],unknown:['待确认',''],notChecked:['未检查',''],noAddress:['未获地址',''],unavailable:['不可达','orange'],intercepted:['认证拦截','orange'],dns:['解析异常','orange'],tlsError:['证书异常','red'],toolError:['检测异常','red']};
 const reasons={credential:'账密需更新',quota:'额度不足',restricted:'账号不可用'};
 const scenes={healthy:'正常连接',campusOffline:'校园认证掉线',ipv4Failure:'IPv4 出站失败',ipv6Intercepted:'IPv6 尚未关联',badPassword:'主账号密码失效',quota:'主账号额度不足',dns:'DNS 解析异常',wifiDown:'Wi-Fi 断开',rateLimited:'校园认证频控',deviceLimit:'在线设备达到上限',htmlReply:'认证响应格式变化后恢复',unmanagedAccount:'在线账号不在配置列表',authUnavailable:'认证状态无法确认'};
@@ -70,7 +70,7 @@ function mv6Page(){
   const m=state.mv6||{},good=m.fresh&&m.ipv6Public===true,win=state.platform==='win32';
   const wifiOnly=!win&&m.wifiOnly===true;
   const disabled=!m.installed||m.busy||m.status==='Unavailable'||win&&!m.configured?'disabled':'';
-  const endpointsUnavailable=win&&['EndpointsMissing','EndpointsInvalid'].includes(m.status);
+  const endpointsUnavailable=win&&m.status==='EndpointsInvalid';
   const probeDisabled=disabled||endpointsUnavailable?'disabled':'';
   const setup=win?`<section class="card mv6-explanation"><h3>本机免密码维护</h3><p>先连接已认证的校园网络，再识别本机网卡与当前登录会话。初始化不提交认证；账号密码重连与免密码维护不能同时运行。</p>${!m.installed?button('install-info','安装 / 更新系统后台','settings')+button('switch-mode','连接后台','refresh'):button('mv6-enroll',m.configured?'重新识别当前会话':'识别当前会话','refresh','secondary',m.busy||m.enabled||m.addressMode==='fixed'||endpointsUnavailable?'disabled':'')}${m.installed&&m.configured?button('mv6-once','关联本机一次','shield','secondary',!m.enabled||!m.fresh||m.busy||m.protected?'disabled':''):''}</section>`:'';
   const connectivity=value=>`<span class="tag ${m.fresh&&value===true?'green':m.fresh&&value===false?'orange':''}">${!m.fresh?'待确认':value===true?'验证通过':value===false?'未通过验证':'待确认'}</span>`;
@@ -140,6 +140,42 @@ function settingsPage(){return heading('重连设置','设置检测频率、认�
 function diagnostics(){return heading('运行日志','查看检测、认证及恢复记录，支持导出脱敏诊断文件。',button('open-logs','日志目录','folder')+button('export','导出脱敏诊断','download','primary'))+
   `<div class="diagnostic-cards"><div class="card diagnostic-mini"><span>当前运行环境</span><strong>${state.preview?'内部隔离测试':state.service.connected?'系统后台':'本机配置'}</strong><small>${state.preview?'测试数据 · 不提交校园认证':state.service.connected?'与界面分开运行':'尚未连接后台服务'}</small></div><div class="card diagnostic-mini"><span>最近检测完成</span><strong>${time(state.lastCheckedAt)}</strong><small>每次检测完成后更新时间</small></div><div class="card diagnostic-mini"><span>最近登录提交</span><strong>${state.lastLoginAt?time(state.lastLoginAt):'尚未提交'}</strong><small>单次提交后先观察恢复结果</small></div></div><div class="logs-toolbar">${[['all','全部'],['info','一般'],['success','恢复'],['warning','需关注']].map(([key,name])=>`<button class="filter-button ${logFilter===key?'active':''}" data-filter="${key}">${name}</button>`).join('')}<span class="tag">最近 ${state.logs.length} 条</span></div><div class="card logs-card full-events">${eventRows(true)}</div><div class="safety-note">${icon('lock')}诊断导出不包含密码、账号全文、余额或流量账单，也不保存认证响应原文。</div>`+simulation();}
 
+function force6Page(){
+  const status=state.forceIPv6;
+  const busy=['starting','stopping'].includes(status.phase);
+  const enabled=status.phase==='on';
+  const stop=status.canStop&&status.phase!=='stopping'?button('force6-stop','关闭强制 IPv6','pause'):'';
+  const actions=stop+(enabled?button('force6-verify','复测出口','refresh'):
+    busy||status.canStop?'':button('force6-refresh','重新读取配置','refresh')+
+      (status.canPrepareKey?button('force6-copy-key',status.keyReady?'复制 SSH 公钥':'生成并复制 SSH 公钥','lock'):'')+
+      (status.available?button('force6-start','开启强制 IPv6','play','primary'):''));
+  const label={off:'已关闭',starting:'正在启动',stopping:'正在关闭',error:'需要检查',
+    on:status.error?'运行中 · 复测未通过':'出口已验证'}[status.phase];
+  const selection=state.platform==='win32'?'<p>双栈 SSH 出口</p>':
+    `<label class="field"><span>出网方式</span><select id="force6-exit" ${enabled||busy||status.canStop?'disabled':''}>
+    <option value="dualStack" ${status.exit==='dualStack'?'selected':''}>双栈 SSH 出口</option>
+    <option value="connect" ${status.exit==='connect'?'selected':''}>IPv4 CONNECT 出口</option></select></label>`;
+  return heading('强制 IPv6','通过原生 IPv6 连接已配置的 SSH 出口，直连规则保持单独路由。',actions)+
+    `<div class="card form-card"><h3>${esc(label)}</h3>${selection}
+      <p>${status.exit==='connect'?'经出口转发的连接仅支持 IPv4，直连规则继续生效。':'经出口转发的连接支持 IPv4 和 IPv6。'}</p>
+      ${status.configurationMessage?`<p role="status">${esc(status.configurationMessage)}</p>`:''}
+      ${status.error?`<p class="form-error" role="alert">${esc(status.error)}</p>`:''}
+    </div>`;
+}
+
+document.addEventListener('change',async event=>{
+  if(event.target.id!=='force6-exit')return;
+  event.target.disabled=true;
+  try{
+    const result=await invoke('forceIPv6',{action:'select',exit:event.target.value});
+    use(result.desktop);
+    if(!result.ok)toast(result.error,true);
+  }catch(error){
+    event.target.disabled=false;
+    toast(error.message,true);
+  }
+});
+
 function render(){
   if(!state)return;
   $('#page-label').textContent=labels[page];$('#account-count').textContent=state.accounts.length;
@@ -148,6 +184,7 @@ function render(){
   $('#switch-mode').innerHTML='连接后台服务'+icon('arrow');$('#switch-mode').hidden=state.preview||state.service.connected;
   const banner=$('#mode-banner');banner.className='mode-banner'+(state.service.connected?' system':' disconnected');
   banner.innerHTML=state.preview?`${icon('flask')}<div><strong>内部隔离测试</strong><span>当前为开发测试数据，不提交校园认证。</span></div>`:state.service.connected?`${icon('shield')}<div><strong>后台服务已连接</strong><span>关闭窗口后仍继续运行。需要停止时，请选择“停止全部监测”。</span></div>`:`${icon('info')}<div><strong>${state.mode==='setup'?'后台服务未连接':'后台服务连接中断'}</strong><span>${state.mode==='setup'?'请在重连设置安装并连接后台服务，再验证无线网络并启用自动重连。':'当前网络、账号及用量尚未确认，请重新连接后台服务。'}</span></div>`;
+  $('#force6-nav').hidden=!state.forceIPv6?.supported;
   $('#mv6-nav').hidden=!state.mv6?.supported;
   if(page==='mv6'){
     const m=state.mv6||{};$('#mode-label').textContent='本机 IPv6 维护';$('#sidebar-mode').textContent=m.installed?(m.enabled?'IPv6 维护已启用':'IPv6 维护已暂停'):'IPv6 维护未配置';$('#switch-mode').hidden=true;
@@ -156,7 +193,7 @@ function render(){
   }
   document.querySelectorAll('.nav-item').forEach(el=>el.classList.toggle('active',el.dataset.page===page));
   if((page==='settings'&&policyDirty)||(page==='wifi'&&wifiDirty))return;
-  $('#view').innerHTML=page==='mv6'?mv6Page():page==='overview'?overview():page==='wifi'?wifiPage():page==='accounts'?accounts():page==='settings'?settingsPage():diagnostics();
+  $('#view').innerHTML=page==='force6'?force6Page():page==='mv6'?mv6Page():page==='overview'?overview():page==='wifi'?wifiPage():page==='accounts'?accounts():page==='settings'?settingsPage():diagnostics();
   $('#version-label').textContent='v'+state.version+(state.mv6?.supported?' · MV6 本机版':'');hydrate();countdown();
 }
 function hydrate(){document.querySelectorAll('[data-icon]').forEach(el=>{if(!el.firstElementChild)el.innerHTML=icon(el.dataset.icon);});}
@@ -184,6 +221,18 @@ document.addEventListener('click',async event=>{
   const target=event.target.closest('[data-action]');if(!target||target.disabled)return;
   const action=target.dataset.action,id=target.dataset.id;
   try{
+    if(action.startsWith('force6-')){
+      const command=action.slice('force6-'.length);
+      const apply=async()=>{
+        const result=await invoke('forceIPv6',{action:command,confirm:true});
+        use(result.desktop);
+        toast(result.ok?(command==='copy-key'?'SSH 公钥已复制':command==='refresh'?'已重新读取配置':command==='stop'?'强制 IPv6 已关闭':`${result.desktop.forceIPv6.exitName}出口验证通过`):result.error,!result.ok);
+      };
+      if(command==='start')return confirmBox('开启强制 IPv6？',`<p>请先在其他客户端关闭系统代理和 TUN。开启后，外网网页流量将走${esc(state.forceIPv6.exitName)}。系统会要求管理员授权。</p>`,apply,'开启');
+      target.disabled=true;
+      await apply();
+      return;
+    }
     if(action==='mv6-enroll'){
       const o=await invoke('mv6AddressOptions',{enroll:true});
       return confirmBox('识别当前校园会话？',`<p>网卡：${esc(o.service)}；本机出站地址：<code>${esc(o.defaultIpv6)}</code>。</p><p>仅记录这台 Windows 的网卡、网络范围和已登录会话。无需校园密码，不提交认证，不修改网络。确认后仍需手动启用维护。</p>`,async()=>{const r=await invoke('mv6EnrollSession',{guid:o.guid,confirm:true});use(r.desktop);toast(r.message);},'识别本机会话');

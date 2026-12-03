@@ -4,7 +4,7 @@
 
 ## 后台配置
 
-在 Windows 系统后台根目录（`%ProgramData%\BKQL Connect`）内由管理员提供 `mv6-endpoints.json`，再重启后台。参考仓库中的 `examples/mv6-endpoints.example.json`，用经核实的 IPv6 地址替换文档示例地址。`echoIpv6` 是 HTTPS 公网回显服务的固定探测地址，`portalIpv6` 是校园关联发现入口的固定地址。配置缺失或无效时，维护、固定和探测不可用，仍可暂停和恢复已有配置。配置文件留在现场。
+后台默认使用公开的 `api6.ipify.org` 和 `login.ustb.edu.cn` 探测地址。公网回显仍须通过 HTTPS 证书校验，并核对本机源地址与远端地址。仅在管理员确需更新固定地址时，才在后台根目录（`%ProgramData%\BKQL Connect`）提供 `mv6-endpoints.json` 并重启后台。示例使用文档保留地址。覆盖配置无效时仍可暂停和恢复已有配置。
 
 ## 首次使用
 

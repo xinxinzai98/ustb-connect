@@ -34,7 +34,8 @@
 | `npm test` | 执行 `node --test tests/*.test.cjs`。可设置 `USTB_TEST_POWERSHELL` 执行使用桩函数的 PowerShell 查询测试 |
 | `npm run preview` | 启动隔离 Electron 界面。另有 Playwright 页面检查脚本 `scripts/ui-check.js`，需由测试驱动传入预览页面 |
 | `npm run icons` | 在需要更新应用图标时重新生成图标 |
-| `npm run package -- --win --x64` | 通过 electron-builder 生成 NSIS 安装器和 ZIP |
+| `npm run prepare:windows-relay` | 获取并校验固定版本的 Windows x64 转发组件，存放于 Git 忽略的目录 |
+| `npm run package -- --win --x64` | 准备转发组件后，通过 electron-builder 生成 NSIS 安装器和 ZIP |
 | `npm run package -- --mac --arm64` | 在 macOS 上生成 Apple silicon ZIP。打包前用 Apple Command Line Tools 编译 CoreWLAN 助手，打包后校验最终 ZIP 签名 |
 | `node scripts/verify-release.cjs` | 在 macOS 上核对已生成的两平台构建及源码哈希、架构和图标，并运行现有单元测试 |
 

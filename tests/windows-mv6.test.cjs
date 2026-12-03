@@ -110,23 +110,41 @@ test('PowerShell adapter uses a fixed script and JSON stdin; native errors stay 
   await assert.rejects(ops.context({guid:G}),e=>e.status==='NetworkChanged');assert.equal(received[1].at(-2),'-File');assert.equal(JSON.parse(received[2].input).guid,G);assert.equal(JSON.parse(received[2].input).echoIpv6,'2001:db8:100::1');assert.equal(received[1].includes(G),false);
 });
 
-test('missing or invalid external endpoints block probes and preserve pause and rollback',async t=>{
+test('Windows uses pinned public probes without a local override and rejects invalid overrides',async t=>{
   const f=await fixture(t);
   const root=path.dirname(f.worker.root), file=path.join(root,'mv6-endpoints.json');
   fs.unlinkSync(file);
-  const requests=f.requests.length;
-  const missing=new WindowsMv6({root,ops:f.ops,fetch:f.fetch});
-  t.after(()=>missing.dispose());
-  assert.equal(missing.snapshot().status,'EndpointsMissing');
-  await assert.rejects(missing.options(),/mv6-endpoints.json/);
-  assert.throws(()=>missing.resume(),/mv6-endpoints.json/);
-  assert.equal(missing.pause().enabled,false);
-  fs.writeFileSync(path.join(missing.root,'original-network.json'),JSON.stringify({active:true}));
-  assert.equal((await missing.fixed({mode:'auto',confirm:true})).canRestoreAutomatic,false);
+  const defaultEcho='2607:f2d8:1:3c::4',defaultPortal='2001:da8:ad:3212::3';
+  let echoValid=true, echoPeer=defaultEcho;
+  const fetch=async(url,options)=>{
+    const response=await f.fetch(url,options);
+    if(url==='https://api6.ipify.org/')return {...response,certificateValid:echoValid,remoteIP:echoPeer};
+    return response;
+  };
+  const worker=new WindowsMv6({root,ops:f.ops,fetch,now:f.worker.now});
+  t.after(()=>worker.dispose());
+  assert.ok((await worker.options()).candidates.includes(A));
+  worker.policy.enabled=true;
+  f.tick(1);
+  assert.equal((await worker.cycle(true)).ipv6Public,true);
+  assert.equal(f.requests.find(x=>x.url==='https://api6.ipify.org/').o.address,defaultEcho);
+  // A successful HTTP response on the wrong peer or with a bad certificate still fails the probe.
+  echoValid=false;f.tick(1);
+  assert.notEqual((await worker.cycle(true)).ipv6Public,true);
+  echoValid=true;echoPeer='2001:db8::fe';f.tick(1);
+  assert.notEqual((await worker.cycle(true)).ipv6Public,true);
+  await worker.published({target:A});
+  assert.equal(f.requests.find(x=>x.url==='http://login.ustb.edu.cn/1.htm').o.address,defaultPortal);
+
   fs.writeFileSync(file,JSON.stringify({echoIpv6:'::1',portalIpv6:'2001:db8:100::2'}));
-  const invalid=new WindowsMv6({root,ops:f.ops,fetch:f.fetch});
+  const invalid=new WindowsMv6({root,ops:f.ops,fetch});
   t.after(()=>invalid.dispose());
   assert.equal(invalid.snapshot().status,'EndpointsInvalid');
+  const requests=f.requests.length;
   await assert.rejects(invalid.cycle(true),/mv6-endpoints.json/);
+  assert.throws(()=>invalid.resume(),/mv6-endpoints.json/);
+  assert.equal(invalid.pause().enabled,false);
+  fs.writeFileSync(path.join(invalid.root,'original-network.json'),JSON.stringify({active:true}));
+  assert.equal((await invalid.fixed({mode:'auto',confirm:true})).canRestoreAutomatic,false);
   assert.equal(f.requests.length,requests);
 });

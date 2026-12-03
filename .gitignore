@@ -36,3 +36,7 @@ diagnostics.jsonl.*
 
 # Local MV6 endpoints
 mv6-endpoints.json
+
+# External Force IPv6 profiles, keys and original rules
+force-ipv6/
+campus-resource-hosts.json

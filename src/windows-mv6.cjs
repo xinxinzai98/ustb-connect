@@ -3,7 +3,6 @@ const fs=require('node:fs'),path=require('node:path'),net=require('node:net'),cr
 const {request}=require('./transport.cjs');const P=require('./protocol.cjs');
 const platform=require('./platform.cjs');const {atomic}=require('./store.cjs');
 const configurationLabels={
-  EndpointsMissing:'未配置 IPv6 维护探测地址，请由管理员提供 mv6-endpoints.json 并重启后台',
   EndpointsInvalid:'IPv6 维护探测地址配置无效，请检查 mv6-endpoints.json 并重启后台',
 };
 const labels={NotConfigured:'请初始化本机已登录会话',Paused:'IPv6 维护已暂停',Checking:'正在检测本机 IPv6',Online:'IPv6 外网正常',OnlineSharedBinding:'IPv6 外网正常，校园登记另有其他地址',OtherDeviceBound:'校园登记为其他地址，本机尚未通过外网验证',ConfirmingFailure:'正在确认 IPv6 连接异常',AssociationCooldown:'等待认证冷却',Associated:'IPv6 已关联并通过外网验证',ManualReviewRequired:'关联结果待复核，已停止重试',NetworkChanged:'当前网络不匹配，已保护暂停',AccountChanged:'校园登录会话已变化，已保护暂停',IPv4Unavailable:'IPv4 出口待恢复，暂不关联',FixedSourcePending:'固定地址尚未成为默认出站地址',FixedAddressUnavailable:'选定固定地址当前不可用',AddressModePending:'地址模式已修改，等待验证',ProbeUnknown:'本轮检测未完成',OriginalMonitorActive:'请先暂停账号密码自动重连',CampusSessionChanged:'提交前会话或地址发生变化，本轮取消'};
@@ -27,7 +26,7 @@ function save(file,value){atomic(file,JSON.stringify(value,null,2)+'\n');const f
 function loadEndpoints(root){
   try{
     const file=path.join(root,'mv6-endpoints.json');
-    if(!fs.existsSync(file))return {error:'EndpointsMissing'};
+    if(!fs.existsSync(file))return {...P.PUBLIC_MV6_ENDPOINTS};
     const data=read(file,null);
     if(!P.global6(data?.echoIpv6)||!P.global6(data?.portalIpv6))return {error:'EndpointsInvalid'};
     return {echoIpv6:v6(data.echoIpv6),portalIpv6:v6(data.portalIpv6)};

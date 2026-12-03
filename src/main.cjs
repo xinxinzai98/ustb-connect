@@ -1,5 +1,5 @@
 'use strict';
-const {app,BrowserWindow,ipcMain,Menu,Tray,nativeImage,dialog,shell,safeStorage,powerMonitor}=require('electron');
+const {app,BrowserWindow,ipcMain,Menu,Tray,nativeImage,dialog,shell,safeStorage,powerMonitor,clipboard}=require('electron');
 const path=require('node:path');const fs=require('node:fs');
 const {Engine,SimulationTransport}=require('./engine.cjs');
 const {DraftStore}=require('./store.cjs');const {dispatch,call,METHODS,stopMonitoring}=require('./control.cjs');
@@ -9,6 +9,8 @@ const {trayInformation}=require('./tray.cjs');
 const {draftData,desktopSnapshot,requireDesktopAction}=require('./desktop-state.cjs');
 const {MacMv6}=require('./mac-mv6.cjs');
 const {WindowsMv6Desktop}=require('./windows-mv6-desktop.cjs');
+const {ForceIPv6}=require('./force-ipv6.cjs');
+const {WindowsForceIPv6}=require('./windows-force-ipv6.cjs');
 
 const preview=process.argv.includes('--preview')||process.env.BKQL_UI_TEST==='1';
 const mv6=!preview&&process.platform==='win32'?new WindowsMv6Desktop():new MacMv6({platform:preview?'preview':process.platform});
@@ -16,11 +18,14 @@ if(preview){
   const root=path.join(require('node:os').tmpdir(),`BKQL-Preview-${process.pid}`);
   fs.mkdirSync(root,{recursive:true,mode:0o700});app.setPath('userData',root);
 }
+const forceIPv6=preview?new ForceIPv6({platform:'preview'}):process.platform==='win32'
+  ?new WindowsForceIPv6({root:app.getPath('userData')})
+  :new ForceIPv6({root:app.getPath('userData')});
 const assets=path.join(__dirname,'..','assets');
 let window,tray,engine,store,trayMetrics;let mode=preview?'simulation':'setup',lastSnapshot=null,quitting=false;let systemConnected=false,serviceSeen=false,systemRunning=null,serviceVersion=null;
 
-const extraMethods=new Set(['loadDemo','setScene','setMode','installationInfo','installBackend','importAccounts','exportDiagnostics','openLogFolder','syncDraft','stopAll','mv6Command','mv6OpenLog','mv6AddressOptions','mv6SetAddressMode','mv6EnrollSession','mv6AssociateOnce']);
-function presentation(snapshot){return {...desktopSnapshot(snapshot,{mode,connected:systemConnected,preview}),platform:process.platform,arch:process.arch,version:app.getVersion(),statusLabels:STATUSES,preview,mv6:mv6.snapshot(),
+const extraMethods=new Set(['loadDemo','setScene','setMode','installationInfo','installBackend','importAccounts','exportDiagnostics','openLogFolder','syncDraft','stopAll','mv6Command','mv6OpenLog','mv6AddressOptions','mv6SetAddressMode','mv6EnrollSession','mv6AssociateOnce','forceIPv6']);
+function presentation(snapshot){return {...desktopSnapshot(snapshot,{mode,connected:systemConnected,preview}),platform:process.platform,arch:process.arch,version:app.getVersion(),statusLabels:STATUSES,preview,mv6:mv6.snapshot(),forceIPv6:forceIPv6.snapshot(),
   service:{connected:systemConnected,known:serviceSeen,running:systemRunning,version:serviceVersion,compatible:serviceVersion===app.getVersion(),mode,installed:serviceSeen,kind:process.platform==='win32'?'SYSTEM 开机任务':'macOS LaunchDaemon'},
   mode,...(preview?{simulationScene:engine.transport.scene||'healthy',ui:{tray:trayMetrics}}:{})};}
 function publish(snapshot){lastSnapshot=presentation(snapshot);window?.webContents.send('bkql:state',lastSnapshot);return lastSnapshot;}
@@ -88,6 +93,19 @@ async function handle(method,body){
   if(!METHODS.has(method)&&!extraMethods.has(method))throw new Error('操作不支持');
   if(method==='status')return status();
   if(method==='stopAll')return stopAll();
+  if(method==='forceIPv6'){
+    if(!forceIPv6.supported)throw new Error('当前环境不支持强制 IPv6。');
+    try{
+      if(body.action==='start'&&body.confirm===true)await forceIPv6.start();
+      else if(body.action==='copy-key'&&body.confirm===true&&forceIPv6.prepareKey)clipboard.writeText(await forceIPv6.prepareKey());
+      else if(body.action==='refresh'&&(forceIPv6.phase==='off'||forceIPv6.phase==='error'))forceIPv6.refresh();
+      else if(body.action==='select')forceIPv6.select(body.exit);
+      else if(body.action==='stop')await forceIPv6.stop();
+      else if(body.action==='verify'&&forceIPv6.phase==='on')await forceIPv6.verify();
+      else throw new Error('请确认开启，或先启用强制 IPv6。');
+    }catch(error){return {ok:false,error:publicError(error),desktop:await status()};}
+    return {ok:true,desktop:await status()};
+  }
   if(method==='mv6Command'){const result=await mv6.command(body.action);return {...result,desktop:await status()};}
   if(method==='mv6EnrollSession'||method==='mv6AssociateOnce'){
     if(preview||process.platform!=='win32'||!systemConnected)throw new Error('请先连接 Windows 系统后台');
@@ -181,10 +199,10 @@ else{
     else if(require('./platform.cjs').connectionInfo()){
       try{const value=observedService(await call('status'));if(systemConnected){mode='system';publish(value);}else publish(engine.snapshot());}catch{publish(engine.snapshot());}
     }
-    setInterval(async()=>{if(mode==='system'||serviceSeen){try{const value=observedService(await call('status'));publish(mode==='system'?value:engine.snapshot());}catch{systemConnected=false;systemRunning=null;mv6.disconnected?.();if(lastSnapshot)publish(mode==='system'?lastSnapshot:engine.snapshot());}}else if(!preview&&(mv6.snapshot().installed))publish(engine.snapshot());},3000).unref();
+    setInterval(async()=>{if(mode==='system'||serviceSeen){try{const value=observedService(await call('status'));publish(mode==='system'?value:engine.snapshot());}catch{systemConnected=false;systemRunning=null;mv6.disconnected?.();if(lastSnapshot)publish(mode==='system'?lastSnapshot:engine.snapshot());}}else if(!preview&&(mv6.snapshot().installed||forceIPv6.supported))publish(engine.snapshot());},3000).unref();
     powerMonitor.on('resume',()=>{if(mode==='simulation'&&engine.state.running)setTimeout(()=>engine.check(),3000);});
     app.on('activate',show);
   }).catch(()=>{dialog.showErrorBox('北科校园联网启动失败','无法加载本机配置或安全存储。请检查系统权限后重试；尚未提交校园网认证。');app.quit();});
-  app.on('before-quit',()=>{quitting=true;engine?.dispose();});
+  app.on('before-quit',()=>{quitting=true;forceIPv6.phase='stopping';forceIPv6.release();engine?.dispose();});
   app.on('window-all-closed',()=>{});
 }

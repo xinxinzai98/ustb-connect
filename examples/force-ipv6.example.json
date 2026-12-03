@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "exits": {
+    "dualStack": {
+      "host": "2001:db8:10::1",
+      "sshPort": 22,
+      "username": "example_user",
+      "identityFile": "example_dual_ed25519",
+      "hostKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "expected4": "198.51.100.10",
+      "expected6": "2001:db8:10::10",
+      "routeProbe4": "203.0.113.40",
+      "routeProbe6": "2001:db8:40::40",
+      "resolver": "192.0.2.53"
+    },
+    "connect": {
+      "host": "2001:db8:20::1",
+      "sshPort": 2222,
+      "username": "example_user",
+      "identityFile": "example_connect_ed25519",
+      "hostKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "remotePort": 17929,
+      "expected4": "198.51.100.20",
+      "resolver": "192.0.2.54"
+    }
+  },
+  "direct": {
+    "domains": [
+      "library.example.org"
+    ],
+    "suffixes": [
+      "journals.example.org"
+    ],
+    "cidrs": [
+      "192.0.2.128/25",
+      "2001:db8:30::/48"
+    ]
+  }
+}
