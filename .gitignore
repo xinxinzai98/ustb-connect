@@ -20,3 +20,15 @@ BKQL-Diagnostics-*.json
 USTB-Diagnostics-*.json
 service/wifi-macos-arm64
 WORKLOG.md
+
+# Generated packages and machine-local runtime files
+outputs/
+*.zip
+*.exe
+*.msi
+*.dmg
+*.pkg
+*.app/
+status.json
+diagnostics.jsonl
+diagnostics.jsonl.*

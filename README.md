@@ -89,3 +89,5 @@ Mac 构建使用 Apple Command Line Tools 编译 CoreWLAN 助手，打包时自�
 可设置 `USTB_TEST_POWERSHELL` 运行使用桩函数的 Windows 查询测试，不调用真实网络接口；未配置的非 Windows 主机会明确跳过该项。
 
 本地测试不替代 Windows 原生安装、真实 Wi-Fi、Mac 权限/钥匙串、无人登录启动及真实校园认证。具体边界见 TESTING.md。安装包尚未做开发者签名或公证。
+
+统一项目的模块约定、开发入口和 Git 纳入边界见 [DEVELOPMENT.md](DEVELOPMENT.md)。
