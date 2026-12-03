@@ -1,0 +1,8 @@
+{
+  "wanInterface": "example-wan",
+  "ipv6Prefix": "2001:db8:1234:1::/64",
+  "deploymentId": "example-router",
+  "enabled": false,
+  "username": "EXAMPLE_ACCOUNT",
+  "password": "EXAMPLE_PASSWORD"
+}

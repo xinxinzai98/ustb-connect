@@ -1,0 +1,8 @@
+{
+  "Ssid": "Example-Campus",
+  "Profile": "Example-Campus",
+  "Interface": "WLAN",
+  "IntervalSeconds": 30,
+  "FailureThreshold": 3,
+  "LoginCooldownSeconds": 300
+}

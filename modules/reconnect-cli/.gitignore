@@ -1,0 +1,13 @@
+# Device-local configuration, credentials, rollback state and diagnostic exports
+config.json
+ustb-login.json
+ustb-login.deployment
+credential.machine*
+credential.xml*
+wifi-original.json
+state.json*
+last-post
+report.json
+验证记录.json
+diagnostics.jsonl*
+BKQL-Diagnostics-*

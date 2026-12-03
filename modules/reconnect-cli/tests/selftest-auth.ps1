@@ -103,7 +103,7 @@ try {
     $records=@(Get-Content (Join-Path $script:DataDir 'diagnostics.jsonl'))
     Assert-Equal $records.Count 2 'Identical healthy rounds still produce diagnostic evidence'
     $record=$records[0] | ConvertFrom-Json
-    Assert-Equal $record.Version '0.5.1' 'Record actual monitor version'
+    Assert-Equal $record.Version '0.5.2' 'Record actual monitor version'
     Assert-Equal $record.Wifi.Ssid 'Example-Campus' 'Record observed SSID'
     Assert-Equal $record.Route.SourceIP '192.0.2.2' 'Record selected IPv4 path'
     Assert-Equal ($records[0].Contains('FAKESECRET123')) $false 'No test secret in diagnostic record'

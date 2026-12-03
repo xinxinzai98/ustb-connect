@@ -256,7 +256,7 @@ function Update-BootRuntime {
         if (-not $wasDisabled) { Start-ScheduledTask -TaskName $script:BootTaskName }
         $actual = Get-ScheduledTask -TaskName $script:BootTaskName
         if (-not (Test-OwnedBootTask $actual)) { throw '更新后任务回读不一致。' }
-        Write-Host ('IPv4 版已更新，任务状态：' + $actual.State + '。账号、目标 Wi-Fi 自动连接和原配置保留；手动停用的任务保持停用。')
+        Write-Host ('后台已更新，任务状态：' + $actual.State + '。账号、目标 Wi-Fi 自动连接和原配置保留；手动停用的任务保持停用。')
     } catch {
         try {
             Stop-BootRuntime

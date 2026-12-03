@@ -70,6 +70,7 @@ Set-Item function:Invoke-CurlCommand $realCurl
 $originalEncoding=[Console]::OutputEncoding
 $script:NetshThrows=$false; $script:SeenCodePage=0
 function netsh.exe {
+    $script:NativeArgs=@($args)
     $script:SeenCodePage=[Console]::OutputEncoding.CodePage
     if ($script:NetshThrows) { throw 'Fake native read failure' }
     $global:LASTEXITCODE=0
@@ -82,6 +83,8 @@ try {
     Assert-Equal $native.ExitCode 0 'Preserve native status'
     Assert-Equal (Get-Wifi 'WLAN').Ssid 'Example-Campus' 'WLAN reader uses the shared encoding path'
     Assert-Equal ([Console]::OutputEncoding.CodePage) 936 'Restore caller encoding after successful read'
+    Assert-Equal (Connect-Bkql ([pscustomobject]@{Ssid='Example-Alternate'; Profile='Example Profile'; Interface='WLAN'})) $true 'Use the saved network profile'
+    Assert-Equal ($script:NativeArgs -contains 'ssid=Example-Alternate') $true 'Reconnection targets the configured SSID'
     $script:NetshThrows=$true; $failed=$false
     try { Invoke-NetshText @('wlan','show','interfaces') | Out-Null } catch { $failed=$true }
     Assert-Equal $failed $true 'Propagate native failure'
@@ -96,7 +99,7 @@ function Reset-Scenario {
     $script:InternetSequence=@('Online'); $script:InternetCalls=0; $script:PortalSequence=@('Online')
     $script:LoginResult='Accepted'; $script:LoginCalls=0; $script:ConnectCalls=0
     $script:SubmittedIPv6='not supplied'; $script:IPv6Calls=0; $script:PortalCalls=0
-    $script:LastMessage=''
+    $script:LastMessage=''; $script:LoginSourceState='Throws'; $script:LoginSourceCalls=0
 }
 function Get-Wifi($Interface) {
     $ssid=$script:WifiSequence[[Math]::Min($script:WifiCalls,$script:WifiSequence.Count-1)]
@@ -117,7 +120,7 @@ function Get-PortalStatus {
     return $value
 }
 function Test-IPv6Internet($Config) { $script:IPv6Calls++; throw 'IPv4 policy must not probe IPv6' }
-function Get-IPv6Source($Config) { throw 'IPv4 policy must not discover IPv6' }
+function Get-IPv6Source($Config) { $script:LoginSourceCalls++; if($script:LoginSourceState -eq 'Throws'){throw 'Fake source lookup failure'}; return [pscustomobject]@{State=$script:LoginSourceState;Source='2001:db8::1234'} }
 function Submit-CampusLogin([string]$Ipv6='') {
     $script:LoginCalls++; $script:SubmittedIPv6=$Ipv6
     if (-not $PSBoundParameters.ContainsKey('Ipv6')) { throw 'Must explicitly suppress implicit IPv6 discovery' }
@@ -126,6 +129,24 @@ function Submit-CampusLogin([string]$Ipv6='') {
 function Start-Sleep { param($Seconds) }
 
 try {
+    foreach($case in @(@('ConfirmingCampusOffline',5),@('ConfirmingIPv4Failure',30),@('Online',30),@('LoginCooldown',30),@('CycleError',30))) {
+        Assert-Equal (Get-RecoveryWaitSeconds $case[0] 30) $case[1] 'Accelerate only explicit campus-offline confirmation'
+    }
+    Reset-Scenario; $script:PortalSequence=@('Offline')
+    Assert-Equal (Invoke-RecoveryCycle $config (New-RecoveryState)) 'ConfirmingCampusOffline' 'Explicit logout enters confirmation'
+    Assert-Equal $script:InternetCalls 0 'Explicit logout does not spend time on external timeouts'
+    Assert-Equal $script:LastConnectivity.IPv4 'NotChecked' 'Skipped public probes are honestly classified'
+    Reset-Scenario; $script:LoginSourceState='Ready'; $script:InternetSequence=@('Unavailable','Online')
+    $newState=New-RecoveryState; $newState.Failures=1
+    Assert-Equal (Invoke-RecoveryCycle $config $newState) 'Recovered' 'IPv4 recovery can register a valid local IPv6 source'
+    Assert-Equal $script:SubmittedIPv6 '2001:db8::1234' 'Pass the route-selected IPv6 source to the existing POST'
+    Assert-Equal $script:LoginSourceCalls 1 'Read the source once at login time'
+    Assert-Equal $script:IPv6Calls 0 'Binding does not add IPv6 Internet probes or IPv6-only triggers'
+    Reset-Scenario; $script:LoginSourceState='NoRoute'; $script:InternetSequence=@('Unavailable','Online')
+    $newState=New-RecoveryState; $newState.Failures=1
+    Assert-Equal (Invoke-RecoveryCycle $config $newState) 'Recovered' 'Missing IPv6 route cannot block IPv4 recovery'
+    Assert-Equal $script:SubmittedIPv6 '' 'Missing IPv6 still yields a normal IPv4 POST'
+
     Reset-Scenario
     $state=New-RecoveryState
     Assert-Equal (Invoke-RecoveryCycle $config $state) 'Online' 'IPv4 working never submits login'
@@ -235,7 +256,7 @@ try {
     Assert-Equal (Format-ConnectivityStatus 'Recovered') 'Recovered; IPv4=Online; Campus=Online' 'Diagnostic status includes both checks'
     Save-State $state 'Recovered'
     $snapshot=Get-Content (Join-Path $script:DataDir 'state.json') -Raw | ConvertFrom-Json
-    Assert-Equal $snapshot.Version '0.5.1' 'Persist the actual runtime version'
+    Assert-Equal $snapshot.Version '0.5.2' 'Persist the actual runtime version'
     Assert-Equal $snapshot.Status 'Recovered' 'Persist the latest cycle decision'
     Assert-Equal $snapshot.Campus 'Online' 'Persist the campus authentication reading'
     Assert-Equal $snapshot.IPv4 'Online' 'Persist the IPv4 probe reading'
@@ -249,7 +270,7 @@ try {
     Assert-Equal (Invoke-RecoveryCycle $config $state) 'CampusStillOffline' 'Accepted POST and reachable canary do not prove campus recovery'
     Assert-Equal (Invoke-RecoveryCycle $config $state) 'LoginCooldown' 'Campus retries share the existing cooldown'
     Assert-Equal $script:LoginCalls 1 'No repeated login during shared cooldown'
-    Assert-Equal ([IO.File]::ReadAllText((Join-Path $script:DataDir 'reconnect.log')).Contains('LoginAttempt; IPv4=Online; Campus=Offline')) $true 'Log the campus-offline reason for a real attempt'
+    Assert-Equal ([IO.File]::ReadAllText((Join-Path $script:DataDir 'reconnect.log')).Contains('LoginAttempt; IPv4=NotChecked; Campus=Offline')) $true 'Log the campus-offline reason for a real attempt'
 
     Reset-Scenario; $script:PortalSequence=@('Offline','Unknown')
     $state=New-RecoveryState; $state.Failures=2

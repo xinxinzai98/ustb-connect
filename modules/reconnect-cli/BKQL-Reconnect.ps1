@@ -14,7 +14,7 @@ $folderKind = if ($script:MachineScope) { 'CommonApplicationData' } else { 'Loca
 $script:DataDir = Join-Path ([Environment]::GetFolderPath($folderKind)) 'BKQL-Reconnect'
 $script:RuntimeSource = $PSCommandPath
 $script:Portal = 'http://202.204.48.66'
-$script:Version = '0.5.1'
+$script:Version = '0.5.2'
 $script:LastMessage = ''
 $script:LastMessageAtUtc = [DateTime]::MinValue
 $script:ErrorPortal = 'http://202.204.48.66:801'
@@ -609,6 +609,10 @@ function Test-Cooldown([string]$Timestamp, [int]$Seconds) {
 function Read-Connectivity($Config) {
     $script:DiagnosticStage='Authentication'
     $campus=Get-PortalStatus
+    if ($campus -eq 'Offline') {
+        $script:LastConnectivity=[pscustomobject]@{ IPv4='NotChecked'; Campus='Offline' }
+        return 'Unauthenticated'
+    }
     $script:DiagnosticStage='IPv4Probe'
     $sourceIP=''
     if($null -ne $script:RouteDiagnostic -and $script:RouteDiagnostic.PSObject.Properties.Name -contains 'SourceIP') { $sourceIP=$script:RouteDiagnostic.SourceIP }
@@ -669,9 +673,19 @@ function Invoke-RecoveryCycle($Config, [hashtable]$State, [switch]$ReadOnly) {
     }
     $State.LastLogin = [DateTime]::UtcNow.ToString('o')
     Write-Event (Format-ConnectivityStatus 'LoginAttempt')
-    # Explicit empty v6ip: IPv4 recovery must not depend on IPv6 discovery or connectivity.
+    # Read only local routing. Missing IPv6 must never block IPv4 recovery.
+    $loginIpv6=''; $sourceState='SourceLookupError'
+    try {
+        $source=Get-IPv6Source $Config
+        $sourceState=$source.State
+        if ($source.State -eq 'Ready') { $loginIpv6=$source.Source }
+    } catch { }
     $script:DiagnosticStage='LoginPost'
-    $result = Submit-CampusLogin ''
+    $result = Submit-CampusLogin $loginIpv6
+    if ($null -ne $script:LoginDiagnostics) {
+        $script:LoginDiagnostics | Add-Member NoteProperty IPv6SourceState $sourceState -Force
+        $script:LoginDiagnostics | Add-Member NoteProperty IPv6Address $loginIpv6 -Force
+    }
     # One POST, then bounded repeated observation: allow the authentication plane to settle.
     $verified='Unavailable'
     foreach ($delay in @(2,3,5)) {
@@ -823,6 +837,11 @@ function Uninstall-Startup {
     Write-Host '已停止并移除本脚本的自启任务；账号配置和日志仍保留，网络设置未更改。'
 }
 
+function Get-RecoveryWaitSeconds([string]$Status, [int]$NormalSeconds) {
+    if ($Status -eq 'ConfirmingCampusOffline') { return 5 }
+    return $NormalSeconds
+}
+
 function Start-Recovery([string]$RunMode) {
     if ($RunMode -eq 'Check') {
         $c = Read-Settings
@@ -864,6 +883,8 @@ function Start-Recovery([string]$RunMode) {
                 Write-Event ('CycleError [' + $_.Exception.GetType().Name + ']；查看配置、凭据及 Windows WLAN 状态。')
                 if ($RunMode -ne 'Run') { throw }
             }
+            $waitSeconds=Get-RecoveryWaitSeconds $status $waitSeconds
+            if ($null -ne $script:PolicyDiagnostic) { $script:PolicyDiagnostic | Add-Member NoteProperty NextCheckSeconds $waitSeconds -Force }
             Write-DiagnosticRecord (Get-DiagnosticRecord $state $status $errorType)
             if ($RunMode -eq 'Run') { Start-Sleep -Seconds $waitSeconds }
         } while ($RunMode -eq 'Run')

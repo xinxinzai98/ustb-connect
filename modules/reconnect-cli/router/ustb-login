@@ -1,0 +1,208 @@
+#!/bin/sh
+# Router version of BKQL-Reconnect: Dr.COM status + bounded POST, no logout.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+LC_ALL=C; export LC_ALL
+config=/etc/ustb-login.json
+state=/tmp/owner-ustb-login
+deployment_file=/etc/ustb-login.deployment
+portal=http://202.204.48.66
+
+field() { printf '%s' "$1" | jsonfilter -e "@.$2" 2>/dev/null || true; }
+unwrap() { sed -n "s/^[[:space:]]*$1[[:space:]]*(\({.*}\))[[:space:]]*;*[[:space:]]*$/\1/p"; }
+encode() {
+    od -An -v -tu1 | awk '{for(i=1;i<=NF;i++){n=$i;if((n>=48&&n<=57)||(n>=65&&n<=90)||(n>=97&&n<=122)||n==45||n==46||n==95||n==126)printf "%c",n;else printf "%%%02X",n}}'
+}
+event() {
+    if [ "${last_event:-}" != "$1" ]; then logger -t ustb-login "$1"; last_event=$1; fi
+    [ "$mode" != status ] || printf '%s\n' "$1"
+}
+now() { cut -d. -f1 /proc/uptime; }
+
+protected_file() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ "$(ls -ldn "$1" | awk '{print $1":"$3}')" = '-rw-------:0' ]
+}
+
+load_scope() {
+    protected_file "$config" && protected_file "$deployment_file" || return 1
+    wan=$(jsonfilter -i "$config" -e '@.wanInterface') || return 1
+    prefix=$(jsonfilter -i "$config" -e '@.ipv6Prefix') || return 1
+    deployment=$(jsonfilter -i "$config" -e '@.deploymentId') || return 1
+    case "$wan" in ''|*[!a-zA-Z0-9_.-]*|-*) return 1;; esac
+    [ "${#wan}" -le 15 ] || return 1
+    case "$deployment" in ''|*[!a-zA-Z0-9_-]*) return 1;; esac
+    [ "$(cat "$deployment_file")" = "$deployment" ] || return 1
+    printf '%s\n' "$prefix" | awk '
+        BEGIN { FS=":" }
+        NF==6 && $1 ~ /^[23][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]$/ && $5=="" && $6=="/64" {
+            for (i=2;i<=4;i++) if ($i !~ /^[0-9a-fA-F]+$/ || length($i)>4) exit 1
+            valid=1
+        }
+        END { if (!valid || NR!=1) exit 1 }
+    '
+}
+
+scope_matches() (
+    signature="$wan|$prefix|$deployment"
+    load_scope && [ "$signature" = "$wan|$prefix|$deployment" ]
+)
+
+usable_ipv6() {
+    ip -o -6 addr show dev "$wan" scope global "$@" |
+        awk '!/deprecated|tentative|dadfailed/ {split($4,a,"/");print a[1]}'
+}
+
+read_state() {
+    own=$(usable_ipv6)
+    test "$(printf '%s\n' "$own" | grep -c .)" = 1 || return 1
+    [ "$(usable_ipv6 to "$prefix")" = "$own" ] || return 1
+    wan4=$(ip -o -4 addr show dev "$wan" | awk '{split($4,a,"/");print a[1];exit}')
+    [ -n "$wan4" ] || return 1
+    raw=$(curl --disable -4 --interface "$wan" --noproxy '*' --connect-timeout 3 --max-time 5 --max-filesize 262144 -fsS \
+        "$portal/drcom/chkstatus?callback=dr1002&jsVersion=4.1&v=$((1000+$(now)%9000))&lang=zh") || return 1
+    json=$(printf '%s' "$raw" | unwrap dr1002)
+    result=$(field "$json" result)
+    uid=$(field "$json" uid)
+    bound4=$(field "$json" v4ip)
+    bound6=$(field "$json" v6ip)
+    case "$result" in 0|1) ;; *) return 1;; esac
+    [ "$result" != 1 ] || [ -n "$uid" ] || return 1
+}
+
+binding_is_own() {
+    [ -n "$bound6" ] || return 1
+    case "$bound6" in *[!0-9a-fA-F:]*|*[!0]*.*) return 1;; esac
+    canonical=$(ip -6 route show table local exact "$bound6/128" 2>/dev/null | awk -v wan="$wan" '$1=="local" {for(i=3;i<NF;i++) if($i=="dev" && $(i+1)==wan) print $2}')
+    [ "$canonical" = "$own" ]
+}
+
+auth_guard() {
+    [ "$result" = 1 ] || return 0
+    [ "$uid" = "$account" ] && [ "$bound4" = "$wan4" ] || return 11
+    [ -z "$bound6" ] || binding_is_own || return 12
+}
+
+probe() {
+    probe_code=0
+    curl --disable "$1" --interface "$own_for_probe" --noproxy '*' --connect-timeout 3 --max-time 6 \
+        -fsS --head -o /dev/null "$2" 2>/dev/null || probe_code=$?
+    [ "$probe_code" = 0 ]
+}
+
+blocking_probe_error() {
+    # The captive portal can cause certificate errors while Dr.COM reports logged out.
+    case "$1:$2:$3" in
+        *:6:*|*:*:6|*:77:*|*:*:77|1:60:*|1:*:60) return 0;;
+        *) return 1;;
+    esac
+}
+
+cycle() {
+    v4_code=0; v6_code=0
+    if ! scope_matches; then failures=0; event DeploymentScopeChanged; return; fi
+    if ! read_state; then failures=0; event CampusStateUnknown; return; fi
+    own_for_probe=$own
+    if probe -6 https://v6.ident.me/ || probe -6 https://ipv6.icanhazip.com/; then v6=Online; else v6=Unavailable; v6_code=$probe_code; fi
+    own_for_probe=$wan4
+    if probe -4 https://www.baidu.com/ || probe -4 https://www.qq.com/; then v4=Online; else v4=Unavailable; v4_code=$probe_code; fi
+    if [ "$v4" = Online ] && [ "$v6" = Online ]; then failures=0; event Online; return; fi
+    if [ "$mode" = status ]; then event "IPv4=$v4 IPv6=$v6 Campus=$result"; return; fi
+    protected_file "$config" || { failures=0; event CredentialFileUnavailable; return; }
+    [ "$(jsonfilter -i "$config" -e '@.enabled')" = true ] || { failures=0; event AuthenticationDisabled; return; }
+    account=$(jsonfilter -i "$config" -e '@.username')
+    password=$(jsonfilter -i "$config" -e '@.password')
+    [ -n "$account" ] && [ -n "$password" ] || { failures=0; event CredentialFileInvalid; return; }
+    # An unknown/other association is never silently replaced, including another device on a shared session.
+    guard=0; auth_guard || guard=$?
+    case "$guard" in
+        11) failures=0; event OtherCampusSessionProtected; return;;
+        12) failures=0; event OtherIPv6BindingProtected; return;;
+    esac
+    if blocking_probe_error "$result" "$v4_code" "$v6_code"; then failures=0; event DnsOrTlsError; return; fi
+    failures=$((failures+1))
+    [ "$failures" -ge 3 ] || { event ConfirmingFailure; return; }
+    current=$(now)
+    last=0; [ ! -f "$state/last-post" ] || last=$(cat "$state/last-post")
+    [ "$last" = 0 ] || [ $((current-last)) -ge 300 ] || { event LoginCooldown; return; }
+    # Re-read before POST; do not act on a state sampled before the probes.
+    old_uid=$uid; old_bound4=$bound4; old_bound6=$bound6; old_result=$result
+    old_own=$own; old_wan4=$wan4
+    if ! read_state || [ "$old_uid|$old_bound4|$old_bound6|$old_result" != "$uid|$bound4|$bound6|$result" ] ||
+        [ "$old_own|$old_wan4" != "$own|$wan4" ]; then failures=0; event CampusSessionChanged; return; fi
+    if ! scope_matches || [ "$(jsonfilter -i "$config" -e '@.enabled')" != true ]; then
+        failures=0; event DeploymentScopeChanged; return
+    fi
+    printf '%s\n' "$current" > "$state/last-post"
+    {
+        printf 'callback=dr1004&DDDDD='; printf '%s' "$account" | encode
+        printf '&upass='; printf '%s' "$password" | encode
+        printf '&0MKKey=123456&R1=0&R2=&R3=0&R6=0&para=00&v6ip=%s&terminal_type=1&lang=zh-cn&jsVersion=4.1&v=9517' "$own"
+    } | curl --disable -4 --interface "$wan" --noproxy '*' --connect-timeout 3 --max-time 8 --max-filesize 262144 \
+        -fsS --data-binary @- "$portal/drcom/login" >/dev/null 2>/dev/null || true
+    password=; account=
+    sleep 2
+    own_for_probe=$own
+    if read_state && binding_is_own && probe -6 https://v6.ident.me/; then
+        failures=0; event RouterIPv6Recovered
+    else
+        event LoginNotVerified
+    fi
+}
+
+mode=${1:-status}
+if [ "$mode" = selftest ]; then
+    [ "$(printf 'a&b= +%%/中' | encode)" = 'a%26b%3D%20%2B%25%2F%E4%B8%AD' ]
+    fixture='     dr1002({"result":1,"uid":"test","v6ip":"2001:db8:1234:1::1"});   '
+    parsed=$(printf '%s' "$fixture" | unwrap dr1002)
+    [ "$(field "$parsed" result)" = 1 ]
+    [ "$(field "$parsed" uid)" = test ]
+    [ -z "$(printf 'dr1002({});arbitrary()' | unwrap dr1002)" ]
+    # Mock iproute2 before checking normalized and foreign IPv6 bindings.
+    wan=example-wan
+    own=2001:db8:1234:1::10
+    ip() {
+        case "$*" in
+            '-6 route show table local exact 2001:db8:1234:1::10/128'|'-6 route show table local exact 2001:0db8:1234:0001:0000:0000:0000:0010/128')
+                printf 'local %s dev %s proto kernel\n' "$own" "$wan";;
+            '-6 route show table local exact 2001:db8:1234:1::20/128')
+                printf 'local 2001:db8:1234:1::20 dev example-other proto kernel\n';;
+            *) return 1;;
+        esac
+    }
+    result=1; uid=test; account=test; wan4=192.0.2.10; bound4=$wan4; bound6=''
+    auth_guard
+    bound6=$own; auth_guard
+    bound6=2001:0db8:1234:0001:0000:0000:0000:0010; auth_guard
+    bound6=2001:db8:1234:1::20
+    guard=0; auth_guard || guard=$?; [ "$guard" = 12 ]
+    bound6=$own; uid=other
+    guard=0; auth_guard || guard=$?; [ "$guard" = 11 ]
+    uid=test; bound4=192.0.2.20
+    guard=0; auth_guard || guard=$?; [ "$guard" = 11 ]
+    if blocking_probe_error 0 60 60; then exit 1; fi
+    blocking_probe_error 1 0 60
+    blocking_probe_error 0 6 60
+    blocking_probe_error 0 60 77
+    echo 'PASS: native encoding, JSONP framing, own IPv6 normalization, foreign binding and probe error guards'
+    exit
+fi
+case "$mode" in status|run) ;; *) echo 'usage: ustb-login status|run|selftest' >&2; exit 2;; esac
+test "$(id -u)" = 0
+load_scope || { echo 'Invalid router deployment scope or file permissions.' >&2; exit 2; }
+umask 077
+failures=0
+if [ "$mode" = status ]; then cycle; exit; fi
+mkdir -p "$state"
+[ ! -L "$state" ] && [ "$(ls -ldn "$state" | awk '{print $1":"$3}')" = 'drwx------:0' ] ||
+    { echo 'Unsafe router state directory.' >&2; exit 2; }
+exec 9>"$state/lock"
+flock -n 9 || exit 0
+sleep_pid=''
+trap '[ -z "$sleep_pid" ] || kill "$sleep_pid" 2>/dev/null || true; exit 0' TERM INT HUP
+while :; do
+    cycle
+    # Children must not retain the daemon lock after a service stop/restart.
+    sleep 30 9>&- & sleep_pid=$!
+    wait "$sleep_pid" || true
+    sleep_pid=''
+done
