@@ -9,6 +9,7 @@ const {HASHES}=require('../src/windows-force-ipv6.cjs');
 const assets=[
   {
     url:'https://github.com/MetaCubeX/mihomo/releases/download/v1.19.33/mihomo-windows-amd64-v1-v1.19.33.zip',
+    api:'https://api.github.com/repos/MetaCubeX/mihomo/releases/assets/663189091',
     hash:'fb0b960eff568459502d4ebe53e9cca203053d86ec9024fe935f19615d74d9aa',
     files:{'mihomo-windows-amd64-v1.exe':'mihomo.exe'},
   },
@@ -24,12 +25,46 @@ const curl=process.platform==='win32'?'curl.exe':'curl';
 const upstreamLicense='https://api.github.com/repos/MetaCubeX/mihomo/contents/LICENSE?ref=v1.19.33';
 const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
 
+function verifyArchive(archive,asset){
+  const actual=sha256(fs.readFileSync(archive));
+  if(actual!==asset.hash)throw new Error(`ZIP SHA-256 mismatch: expected ${asset.hash}, received ${actual}`);
+}
+
+function downloadArchive(archive,asset){
+  const sources=[{url:asset.url,headers:[]}];
+  if(asset.api)sources.push({url:asset.api,headers:['-H','Accept: application/octet-stream']});
+  const failures=[];
+  for(const {url,headers} of sources){
+    fs.rmSync(archive,{force:true});
+    let response;
+    try{
+      response=execFileSync(curl,[
+        '-fsSL','--proto','=https','--proto-redir','=https','--max-time','90',
+        ...headers,'--write-out','HTTP %{http_code}, %{size_download} bytes, %{content_type}',
+        '-o',archive,url,
+      ],{encoding:'utf8'});
+      verifyArchive(archive,asset);
+      return;
+    }catch(error){
+      const detail=response ? `${response}; ${error.message}`
+        : `curl exit ${error.status ?? 'unknown'}; ${String(error.stdout || error.stderr || error.message).trim()}`;
+      failures.push(`${url}: ${detail}`);
+    }
+  }
+  throw new Error(`Unable to download verified ZIP:\n${failures.join('\n')}`);
+}
+
 try{
   const entries={};
   for(const [index,asset] of assets.entries()){
-    const archive=process.argv[index+2]||path.join(scratch,`asset-${index}.zip`);
-    if(!process.argv[index+2])execFileSync(curl,['-fsSL','--max-time','90',asset.url,'-o',archive],{stdio:'inherit'});
-    if(sha256(fs.readFileSync(archive))!==asset.hash)throw new Error(`Checksum mismatch: ${asset.url}`);
+    const localArchive=process.argv[index+2];
+    const archive=localArchive||path.join(scratch,`asset-${index}.zip`);
+    if(localArchive){
+      try{verifyArchive(archive,asset);}
+      catch(error){throw new Error(`${archive}: ${error.message}`,{cause:error});}
+    }else{
+      downloadArchive(archive,asset);
+    }
     for(const [entry,name] of Object.entries(asset.files)){
       const [program,args]=process.platform==='win32'?['tar.exe',['-xOf',archive,entry]]:['unzip',['-p',archive,entry]];
       entries[name]=execFileSync(program,args,{maxBuffer:80*1024*1024});

@@ -28,3 +28,5 @@ Mac 要求配置目录由当前用户拥有、权限为 `0700`，配置和密钥
 使用“关闭强制 IPv6”停止当前或正在启动的出口。Mac 由授权进程恢复仍由本应用持有的代理设置，再关闭 TUN。Windows 由提升权限的监督进程关闭自己的 TUN 进程并清理配置副本。退出桌面应用时释放运行租约；尚未确认清理完成时会显示等待退出。IPv6 维护页面的“停止全部监测”用于维护和重连，强制 IPv6 有独立停止入口。
 
 Windows x64 先执行 `npm run prepare:windows-relay`，再执行 `npm run package -- --win --x64`。转发组件先校验 ZIP 和解压后二进制散列，运行时再次校验。macOS 使用根目录的 `npm run package -- --mac --arm64`，直接从当前源码完整构建，替代旧 ZIP 本机修补脚本。打包只包含公开文档和合成示例。
+
+Mihomo 归档的官方下载链接失败或返回内容未通过校验时，准备脚本会重试同版本的官方 GitHub Release Asset API。也可使用 `npm run prepare:windows-relay -- <mihomo.zip路径> <wintun.zip路径>` 提供已有官方归档。两种方式都必须通过同一组固定的归档及二进制 SHA-256 校验。
