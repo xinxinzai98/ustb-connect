@@ -1,0 +1,77 @@
+#!/bin/sh
+# Keep campus RA/NDP relay; share the router's authenticated IPv6 for new LAN flows.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ge_helper=${CAMPUS_EGRESS_LIB_DIR:-/usr/libexec/campus-egress}/config.sh
+if [ ! -r "$ge_helper" ]; then printf '%s\n' 'campus-egress: config helper missing' >&2; exit 2; fi
+. "$ge_helper"
+ge_load beijing-lan-nat66 marker:label campus_prefix:network6 nas_ip:ip6 nas_echo:ip6
+chain=OWNER_BJ_LAN6
+wan=eth0.2
+
+identity() {
+    test "$(id -u)" = 0
+    ge_marker /etc/owner-root/installed "$marker"
+}
+
+addresses() {
+    addresses=$(ip -o -6 addr show dev "$wan" scope global | awk '!/deprecated|tentative|dadfailed/ {print $4}')
+    test "$(printf '%s\n' "$addresses" | grep -c .)" = 1
+    own=${addresses%/*}
+    prefix=$(ip -6 route show default | awk '$1=="default" && $2=="from" && /dev eth0.2 / {print $3; exit}')
+    # This component is intentionally restricted to the verified campus uplink.
+    case "$own" in "${campus_prefix%::/64}:"*) ;; *) return 1;; esac
+    test "$prefix" = "$campus_prefix"
+    test "$(cat /proc/sys/net/ipv6/conf/all/forwarding)" = 1
+}
+
+remove() {
+    while ip6tables -w 5 -t nat -C POSTROUTING -s "$campus_prefix" -o "$wan" -j "$chain" 2>/dev/null; do
+        ip6tables -w 5 -t nat -D POSTROUTING -s "$campus_prefix" -o "$wan" -j "$chain"
+    done
+    if ip6tables -w 5 -t nat -S "$chain" >/dev/null 2>&1; then
+        ip6tables -w 5 -t nat -F "$chain"
+        ip6tables -w 5 -t nat -X "$chain"
+    fi
+}
+
+nas_source() {
+    changed=0
+    if ! ip6tables -w 5 -t nat -C "$chain" -s "$nas_ip/128" -m comment --comment OWNER_NAS_NATIVE6 -j RETURN 2>/dev/null; then
+        ip6tables -w 5 -t nat -I "$chain" 1 -s "$nas_ip/128" -m comment --comment OWNER_NAS_NATIVE6 -j RETURN
+        changed=1
+    fi
+    if [ "$changed" = 1 ]; then
+        ip6tables -w 5 -t nat -D "$chain" -s "$nas_ip/128" -d "$nas_echo/128" -p tcp --sport 17401:17449 --dport 443 -m comment --comment OWNER_NAS6_CONTROL -j SNAT --to-source "$own" 2>/dev/null || true
+    fi
+    if ! ip6tables -w 5 -t nat -C "$chain" -s "$nas_ip/128" -d "$nas_echo/128" -p tcp --sport 17401:17449 --dport 443 -m comment --comment OWNER_NAS6_CONTROL -j SNAT --to-source "$own" 2>/dev/null; then
+        ip6tables -w 5 -t nat -I "$chain" 1 -s "$nas_ip/128" -d "$nas_echo/128" -p tcp --sport 17401:17449 --dport 443 -m comment --comment OWNER_NAS6_CONTROL -j SNAT --to-source "$own"
+    fi
+}
+
+apply() {
+    addresses
+    if ip6tables -w 5 -t nat -C POSTROUTING -s "$prefix" -o "$wan" -j "$chain" 2>/dev/null &&
+       ip6tables -w 5 -t nat -C "$chain" -s "$own/128" -j RETURN 2>/dev/null &&
+       ip6tables -w 5 -t nat -C "$chain" -d 2000::/3 -j SNAT --to-source "$own" 2>/dev/null; then
+        nas_source
+        return
+    fi
+    remove
+    ip6tables -w 5 -t nat -N "$chain"
+    # Router-originated traffic and same campus LAN destinations retain their path.
+    ip6tables -w 5 -t nat -A "$chain" -s "$own/128" -j RETURN
+    ip6tables -w 5 -t nat -A "$chain" -d "$prefix" -j RETURN
+    ip6tables -w 5 -t nat -A "$chain" -d 2000::/3 -j SNAT --to-source "$own"
+    ip6tables -w 5 -t nat -A POSTROUTING -s "$prefix" -o "$wan" -j "$chain"
+    nas_source
+}
+
+identity
+case "${1:-status}" in
+    apply) apply;;
+    remove) remove;;
+    status) addresses; printf 'WAN=%s\nSOURCE=%s\nLAN_PREFIX=%s\n' "$wan" "$own" "$prefix"; ip6tables -t nat -S "$chain"; ip6tables -t nat -L "$chain" -nvx;;
+    run) trap 'remove; exit 0' TERM INT HUP; while :; do "$0" apply || logger -t owner-bj-lan6 'WAN IPv6 unavailable; leaving existing configuration intact'; sleep 30 & wait $! || true; done;;
+    *) echo 'usage: beijing-lan-nat66 apply|remove|status|run' >&2; exit 2;;
+esac

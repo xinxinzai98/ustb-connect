@@ -1,0 +1,2 @@
+# name MAC IPv6 slot(0..7); explicit owned devices only, protected excluded.
+NAS 02:00:00:00:00:10 2001:db8:1234:1::10 0

@@ -5,7 +5,7 @@
 | 方向 | 当前源码与归属 | 模块入口与部署约定 |
 | --- | --- | --- |
 | 跨平台桌面端 | 根目录 Electron 工程，`src/main.cjs` 是界面入口，`renderer/` 是渲染层，`src/headless.cjs` 与 `service/` 属于桌面系统后台 | 保留根目录构建和 Windows x64、macOS Apple silicon 的平台安装流程 |
-| 可选网络分流及 IPv6 后台 | [MacMV6Keeper 用户级后台](modules/network-routing/mac-mv6/README.md) 已迁入，网关脚本待迁入 | 在 `modules/network-routing/` 下维护各平台的独立部署说明 |
+| 可选网络分流及 IPv6 后台 | 包含 [MacMV6Keeper 用户级后台](modules/network-routing/mac-mv6/README.md) 和 [网关分流与 IPv6 维护](modules/network-routing/gateway/README.md) | 在 `modules/network-routing/` 下维护各平台的独立部署说明 |
 | 无桌面界面的兼容重连工具 | [独立 Windows v0.5.2 和 OpenWrt 重连模块](modules/reconnect-cli/README.md) | `modules/reconnect-cli/` 提供命令入口及独立安装、更新和卸载说明 |
 
 每个独立模块随可审阅源码提交依赖、支持的平台、配置字段及脱敏示例、测试命令和部署说明。两个模块均可单独构建、安装、停止和卸载，无需桌面端或彼此。确需共用逻辑时，先说明接口、配置和状态的所有权。明确各自的凭据、状态和服务标识，以及与已有桌面后台同时运行时的处理方式。
@@ -23,7 +23,7 @@
 | 普通公网可达，指定资源失败 | 模拟公网探测成功与指定资源探测失败，确认界面分别显示两个结果，保留失败所属目标，不触发重连。 |
 | 已有旧任务冲突 | 模拟检测到已有旧任务，确认界面提示冲突并指引人工处理，旧任务、凭据和服务状态保持原样。 |
 
-当前基线已通过现有 Node 测试及离线 Chromium 渲染检查。后者使用 IPC 桩验证预览中的后台连接入口隐藏、模拟状态、窗口布局和页面异常检查。桌面与系统后台源码已对齐到 `1.1.0-beta.4`。兼容重连源码已迁入；独立网关分流和诊断功能仍是后续工作，完整 Electron 流程及四条目标环境验收待执行。
+当前基线已通过现有 Node 测试及离线 Chromium 渲染检查。后者使用 IPC 桩验证预览中的后台连接入口隐藏、模拟状态、窗口布局和页面异常检查。桌面与系统后台源码已对齐到 `1.1.0-beta.4`。兼容重连与独立网关分流源码已迁入，连接诊断功能仍是后续工作，完整 Electron 流程及四条目标环境验收待执行。
 
 ## 桌面开发入口
 

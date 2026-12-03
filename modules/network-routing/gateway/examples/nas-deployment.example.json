@@ -1,0 +1,11 @@
+{
+  "DEVICE": "example-nas",
+  "INTERFACE": "ovs_eth0",
+  "MAC": "02:00:00:00:00:10",
+  "NAS": "2001:db8:1234:1::10",
+  "ORIGINAL": "2001:db8:1234:1::1",
+  "CAMPUS4": "198.51.100.3",
+  "LAN4": "192.0.2.10",
+  "UID_HASH": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ECHO": "2001:db8:1234:4::80"
+}

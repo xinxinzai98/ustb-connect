@@ -1,0 +1,4 @@
+marker=example-router
+campus_prefix=2001:db8:1234:1::/64
+nas_ip=2001:db8:1234:1::10
+nas_echo=2001:db8:1234:4::80

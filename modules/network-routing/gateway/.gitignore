@@ -1,0 +1,17 @@
+__pycache__/
+*.conf
+deployment.json
+policy.json
+state.json
+enabled
+installed
+devices
+excluded-macs
+discovery.*
+targets.json
+targets.txt
+targets.previous.json
+*.lock
+ssh.json
+known_hosts
+backup/

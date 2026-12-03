@@ -1,0 +1,236 @@
+#!/bin/sh
+# IPv6 over the existing encrypted Pugongying mesh; own routes/rules only.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ge_helper=${CAMPUS_EGRESS_LIB_DIR:-/usr/libexec/campus-egress}/config.sh
+if [ ! -r "$ge_helper" ]; then printf '%s\n' 'campus-egress: config helper missing' >&2; exit 2; fi
+. "$ge_helper"
+ge_load pgy-campus6 marker:label role:role remote_lan:ip4 mesh_prefix:cidr4 ula:ula key:number campus_prefix:network6
+umask 077
+dir=/etc/owner-campus6
+state=/tmp/owner-campus6
+tun=ownerbj6
+table=60067
+return_table=60068
+fwd=OWNER_BJ6_FWD
+nat=OWNER_BJ6_SNAT
+mss=OWNER_BJ6_MSS
+guard=OWNER_BJ6_GUARD
+test "$(id -u)" = 0
+ge_marker /etc/owner-root/installed "$marker"
+case "$role" in A4) number=2;; Beijing) number=1;; esac
+host=$ula$number
+peer=$ula$((3-number))
+
+targets() { awk 'NF && $1 !~ /^#/ && !seen[$1]++ {print $1}' "$dir/targets.txt"; }
+validate_targets() {
+    ge_private "$dir/targets.txt" && test -s "$dir/targets.txt"
+    for target in $(targets); do
+        printf '%s\n' "$target" | grep -Eq '^[0-9a-fA-F:]+/128$'
+        ip -6 route show exact "$target" >/dev/null
+    done
+}
+
+guard_apply() {
+    [ "$role" = A4 ] || return 0
+    validate_targets
+    if ip6tables -w 5 -S "$guard" >/dev/null 2>&1; then
+        test -f "$dir/guard-owner" && test "$(cat "$dir/guard-owner")" = "$marker"
+    else
+        if [ -e "$dir/guard-owner" ]; then test "$(cat "$dir/guard-owner")" = "$marker"; fi
+        printf '%s\n' "$marker" > "$dir/guard-owner"
+        ip6tables -w 5 -N "$guard"
+    fi
+    # Retain withdrawn targets until gateway steering is explicitly removed.
+    # Without this guard the factory WAN->WAN ACCEPT could bounce a failed
+    # target between Ruijie and Pugongying after a tunnel/service outage.
+    guarded=$({ [ ! -f "$dir/guard-targets" ] || cat "$dir/guard-targets"; targets; } | awk 'NF && !seen[$1]++')
+    for target in $guarded; do
+        if ! ip6tables -w 5 -C "$guard" -d "$target" -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null; then
+            ip6tables -w 5 -A "$guard" -d "$target" -j REJECT --reject-with icmp6-adm-prohibited
+        fi
+    done
+    if [ ! -f "$dir/guard-targets" ] || [ "$(cat "$dir/guard-targets")" != "$guarded" ]; then printf '%s\n' "$guarded" > "$dir/guard-targets"; fi
+    if ! ip6tables -w 5 -C FORWARD -i eth0.2 -o eth0.2 -j "$guard" 2>/dev/null; then
+        ip6tables -w 5 -I FORWARD 1 -i eth0.2 -o eth0.2 -j "$guard"
+    fi
+    # A local router probe that has not selected the tunnel must not be sent
+    # back to Ruijie's target route either. Tunnel probes bind to the own ULA.
+    if ! ip6tables -w 5 -C OUTPUT -o eth0.2 -j "$guard" 2>/dev/null; then
+        ip6tables -w 5 -I OUTPUT 1 -o eth0.2 -j "$guard"
+    fi
+}
+
+guard_remove() {
+    [ "$role" = A4 ] || return 0
+    [ -f "$dir/guard-owner" ] && [ "$(cat "$dir/guard-owner")" = "$marker" ] || return 0
+    while ip6tables -w 5 -C FORWARD -i eth0.2 -o eth0.2 -j "$guard" 2>/dev/null; do ip6tables -w 5 -D FORWARD -i eth0.2 -o eth0.2 -j "$guard"; done
+    while ip6tables -w 5 -C OUTPUT -o eth0.2 -j "$guard" 2>/dev/null; do ip6tables -w 5 -D OUTPUT -o eth0.2 -j "$guard"; done
+    if ip6tables -w 5 -S "$guard" >/dev/null 2>&1; then ip6tables -w 5 -F "$guard"; ip6tables -w 5 -X "$guard"; fi
+    rm -f "$dir/guard-owner" "$dir/guard-targets"
+}
+
+ready() {
+    test "$(cat /proc/sys/net/ipv6/conf/all/forwarding)" = 1
+    validate_targets
+    local4=$(ip -o -4 addr show dev oray_vnc | awk '{split($4,a,"/");print a[1];exit}')
+    route=$(ip -4 route get "$remote_lan")
+    printf '%s\n' "$route" | grep -q 'dev oray_vnc'
+    remote4=$(printf '%s\n' "$route" | awk '{for(i=1;i<NF;i++)if($i=="via"){print $(i+1);exit}}')
+    for address in "$local4" "$remote4"; do ge_contains4 "$mesh_prefix" "$address" || return 1; done
+    if [ "$role" = A4 ]; then
+        prefix=$(ip -6 route show default | awk '$2=="from" && $3~/\/64$/ && /dev eth0.2 / {print $3;exit}')
+        printf '%s\n' "$prefix" | grep -Eq '^[23][0-9a-f:]+/64$'
+        own='-'; gateway='-'
+    else
+        prefix="$campus_prefix"
+        own=$(ip -o -6 addr show dev eth0.2 scope global | awk '!/deprecated|tentative|dadfailed/ {split($4,a,"/");print a[1]}')
+        test "$(printf '%s\n' "$own" | grep -c .)" = 1
+        case "$own" in "${campus_prefix%::/64}:"*) ;; *) return 1;; esac
+        gateway=$(ip -6 route show default | awk '/dev eth0.2 / {for(i=1;i<NF;i++)if($i=="via"){print $(i+1);exit}}')
+        printf '%s\n' "$gateway" | grep -Eq '^fe80:[0-9a-f:]+$'
+    fi
+    signature="$local4 $remote4 $prefix $own $gateway $(targets | sha256sum | awk '{print $1}')"
+}
+
+unhook() {
+    while ip6tables -w 5 -t "$1" -C "$2" "$3" "$tun" -j "$4" 2>/dev/null; do
+        ip6tables -w 5 -t "$1" -D "$2" "$3" "$tun" -j "$4"
+    done
+}
+
+remove() {
+    [ -f "$state/owner" ] && [ "$(cat "$state/owner")" = "$marker" ] || return 0
+    read -r old_local old_remote old_prefix < "$state/settings"
+    # Delete exact selectors and chains reserved by the component, never factory rules.
+    for direction in -i -o; do
+        unhook filter FORWARD "$direction" "$fwd"
+        unhook mangle FORWARD "$direction" "$mss"
+    done
+    output=$tun; [ "$role" = A4 ] || output=eth0.2
+    while ip6tables -w 5 -t nat -C POSTROUTING -o "$output" -j "$nat" 2>/dev/null; do
+        ip6tables -w 5 -t nat -D POSTROUTING -o "$output" -j "$nat"
+    done
+    for item in "filter $fwd" "nat $nat" "mangle $mss"; do
+        set -- $item
+        if ip6tables -w 5 -t "$1" -S "$2" >/dev/null 2>&1; then ip6tables -w 5 -t "$1" -F "$2"; ip6tables -w 5 -t "$1" -X "$2"; fi
+    done
+    iptables -w 5 -D INPUT -i oray_vnc -s "$old_remote/32" -d "$old_local/32" -p gre -m comment --comment owner-campus6 -j ACCEPT 2>/dev/null || true
+    ip6tables -w 5 -D INPUT -i "$tun" -s "$peer/128" -d "$host/128" -p ipv6-icmp -j ACCEPT 2>/dev/null || true
+    if [ "$role" = A4 ]; then
+        ip -6 rule del priority 30067 from "$host/128" lookup "$table" 2>/dev/null || true
+        if [ -f "$state/targets" ]; then
+            while IFS= read -r target; do ip -6 rule del priority 30068 iif eth0.2 to "$target" lookup "$table" 2>/dev/null || true; done < "$state/targets"
+        fi
+        ip -6 rule del priority 30069 iif "$tun" to "$old_prefix" lookup "$return_table" 2>/dev/null || true
+        ip -6 route flush table "$return_table" 2>/dev/null || true
+    else
+        ip -6 rule del priority 30067 iif "$tun" from "$peer/128" lookup "$table" 2>/dev/null || true
+    fi
+    # These tables were empty at first acquisition and are reserved for this component.
+    ip -6 route flush table "$table" 2>/dev/null || true
+    if ip link show dev "$tun" >/dev/null 2>&1; then ip tunnel del "$tun"; fi
+    rm -f "$state/owner" "$state/signature"
+}
+
+check_free() {
+    test ! -e /sys/class/net/"$tun"
+    test -z "$(ip -6 route show table "$table" 2>/dev/null || true)"
+    test -z "$(ip -6 route show table "$return_table" 2>/dev/null || true)"
+    ! ip -6 rule show | grep -Eq '^3006[789]:|lookup 6006[78]( |$)'
+    test -z "$(ip -6 route show exact "$ula/64")"
+    ! ip6tables -t filter -S "$fwd" >/dev/null 2>&1
+    ! ip6tables -t nat -S "$nat" >/dev/null 2>&1
+    ! ip6tables -t mangle -S "$mss" >/dev/null 2>&1
+}
+
+configure_gre() {
+    ip tunnel "$1" "$tun" mode gre local "$local4" remote "$remote4" key "$key" ttl inherit nopmtudisc dev oray_vnc
+    ip link set dev "$tun" mtu 1280 up
+}
+
+apply() {
+    guard_apply
+    ready
+    if [ -f "$state/signature" ] && [ "$(cat "$state/signature")" = "$signature" ] &&
+       ip link show dev "$tun" >/dev/null 2>&1 &&
+       ip6tables -w 5 -t nat -C POSTROUTING -o "$([ "$role" = A4 ] && echo "$tun" || echo eth0.2)" -j "$nat" 2>/dev/null &&
+       ip6tables -w 5 -t filter -C FORWARD -i "$tun" -j "$fwd" 2>/dev/null; then
+        # Mesh reconnection can replace the interface while retaining its IPv4 address.
+        if [ "$(cat "/sys/class/net/$tun/iflink")" != "$(cat /sys/class/net/oray_vnc/ifindex)" ]; then
+            configure_gre change
+            test "$(cat "/sys/class/net/$tun/iflink")" = "$(cat /sys/class/net/oray_vnc/ifindex)"
+        fi
+        return
+    fi
+    core_mutating=1
+    remove
+    check_free
+    mkdir -p "$state"
+    printf '%s\n' "$local4 $remote4 $prefix" > "$state/settings"
+    targets > "$state/targets"
+    printf '%s\n' "$marker" > "$state/owner"
+    configure_gre add
+    ip -6 addr add "$host/64" dev "$tun" nodad
+    iptables -w 5 -I INPUT 1 -i oray_vnc -s "$remote4/32" -d "$local4/32" -p gre -m comment --comment owner-campus6 -j ACCEPT
+    ip6tables -w 5 -I INPUT 1 -i "$tun" -s "$peer/128" -d "$host/128" -p ipv6-icmp -j ACCEPT
+    ip6tables -w 5 -N "$fwd"
+    ip6tables -w 5 -t nat -N "$nat"
+    ip6tables -w 5 -t mangle -N "$mss"
+    ip -6 route add unreachable default table "$table" metric 42760
+    ip6tables -w 5 -t mangle -A "$mss" -p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1221:65535 -j TCPMSS --set-mss 1220
+    for direction in -i -o; do
+        ip6tables -w 5 -I FORWARD 1 "$direction" "$tun" -j "$fwd"
+        ip6tables -w 5 -t mangle -I FORWARD 1 "$direction" "$tun" -j "$mss"
+    done
+    if [ "$role" = A4 ]; then
+        ip -6 rule add priority 30067 from "$host/128" lookup "$table"
+        ip -6 rule add priority 30069 iif "$tun" to "$prefix" lookup "$return_table"
+        ip -6 route add table "$return_table" "$prefix" dev eth0.2
+        ip6tables -w 5 -A "$fwd" -i "$tun" -o eth0.2 -d "$prefix" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+        for target in $(targets); do
+            ip -6 route add table "$table" "$target" via "$peer" dev "$tun"
+            ip -6 rule add priority 30068 iif eth0.2 to "$target" lookup "$table"
+            ip6tables -w 5 -A "$fwd" -i eth0.2 -o "$tun" -s "$prefix" -d "$target" -p tcp -m multiport --dports 80,443 -j ACCEPT
+            ip6tables -w 5 -t nat -A "$nat" -s "$prefix" -d "$target" -j SNAT --to-source "$host"
+        done
+        ip6tables -w 5 -t nat -A POSTROUTING -o "$tun" -j "$nat"
+    else
+        ip -6 rule add priority 30067 iif "$tun" from "$peer/128" lookup "$table"
+        ip6tables -w 5 -A "$fwd" -i eth0.2 -o "$tun" -d "$peer/128" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+        for target in $(targets); do
+            ip -6 route add table "$table" "$target" via "$gateway" dev eth0.2
+            ip6tables -w 5 -A "$fwd" -i "$tun" -o eth0.2 -s "$peer/128" -d "$target" -p tcp -m multiport --dports 80,443 -j ACCEPT
+            ip6tables -w 5 -t nat -A "$nat" -s "$peer/128" -d "$target" -j SNAT --to-source "$own"
+        done
+        ip6tables -w 5 -t nat -A POSTROUTING -o eth0.2 -j "$nat"
+    fi
+    printf '%s\n' "$signature" > "$state/signature"
+}
+
+mode=${1:-status}
+case "$mode" in
+    check) ready; if [ ! -f "$state/owner" ]; then check_free; fi; echo "READY=$role"; exit;;
+    status) echo "ROLE=$role"; ip -d link show dev "$tun"; ip -6 rule show; ip6tables -t nat -L "$nat" -nvx; if [ "$role" = A4 ]; then ip6tables -S "$guard"; fi; exit;;
+    apply|remove|run|guard|guard-remove) ;;
+    *) echo 'usage: pgy-campus6 check|apply|remove|run|guard|guard-remove' >&2; exit 2;;
+esac
+if [ "$mode" = run ]; then
+    sleep_pid=''
+    trap '[ -z "$sleep_pid" ] || kill "$sleep_pid" 2>/dev/null || true; "$0" remove; exit 0' TERM INT HUP
+    # A child process gives apply a real errexit boundary; "apply || ..." suppresses
+    # errexit throughout a Shell function and could conceal an incomplete update.
+    while :; do "$0" apply || logger -t owner-campus6 'Mesh or IPv6 not ready; preserve factory settings'; sleep 30 & sleep_pid=$!; wait "$sleep_pid" || true; sleep_pid=''; done
+fi
+umask 077
+mkdir -p "$state"
+exec 9>"$state/lock"
+flock -n 9 || exit 0
+if [ "$mode" = remove ]; then remove; exit; fi
+if [ "$mode" = guard ]; then guard_apply; exit; fi
+if [ "$mode" = guard-remove ]; then guard_remove; exit; fi
+if [ "$mode" = apply ]; then
+    core_mutating=0
+    trap 'code=$?; trap - EXIT; if [ "$code" != 0 ] && [ "$core_mutating" = 1 ] && [ -f "$state/owner" ]; then set +e; remove; fi; exit "$code"' EXIT
+    apply
+fi

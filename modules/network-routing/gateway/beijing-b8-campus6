@@ -1,0 +1,143 @@
+#!/bin/sh
+# B8 Linux gateway GRE to the existing Beijing campus egress. Own objects only.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ge_helper=${CAMPUS_EGRESS_LIB_DIR:-/usr/libexec/campus-egress}/config.sh
+if [ ! -r "$ge_helper" ]; then printf '%s\n' 'campus-egress: config helper missing' >&2; exit 2; fi
+. "$ge_helper"
+ge_load beijing-b8-campus6 marker:label prefix:network6 campus_prefix:network6 host:ip6 peer:ip6 local4:ip4 remote4:ip4 targets:targets6 tunnel_prefix:ip6 lan_ip:cidr4
+umask 077
+state=/tmp/owner-b8-campus6
+tun=ownerb8c6
+fwd=OWNER_B8C6_FWD
+nat=OWNER_B8C6_SNAT
+mss=OWNER_B8C6_MSS
+test "$(id -u)" = 0
+ge_marker /etc/owner-root/installed "$marker"
+
+ready() {
+    test "$(cat /proc/sys/net/ipv6/conf/all/forwarding)" = 1
+    ge_has_lan br-lan "$lan_ip"
+    test "${lan_ip%/*}" = "$local4"
+    ip -4 route get "$remote4" from "$local4" | grep -q 'dev oray_vnc'
+    own=$(ip -o -6 addr show dev eth0.2 scope global | awk '!/deprecated|tentative|dadfailed/ {split($4,a,"/"); print a[1]}')
+    test "$(printf '%s\n' "$own" | grep -c .)" = 1
+    case "$own" in "${campus_prefix%::/64}:"*) ;; *) return 1;; esac
+    gateway=$(ip -6 route show default | awk '/dev eth0.2 / {for(i=1;i<NF;i++)if($i=="via"){print $(i+1);exit}}')
+    printf '%s\n' "$gateway" | grep -Eq '^fe80:[0-9a-f:]+$'
+    signature="$own $gateway"
+}
+
+free_objects() {
+    test ! -e /sys/class/net/"$tun"
+    for table in 60071 60072; do test -z "$(ip -6 route show table "$table" 2>/dev/null || true)"; done
+    if ip -6 rule show | grep -Eq '^3007[12]:|lookup 6007[12]( |$)'; then return 1; fi
+    for item in "filter $fwd" "nat $nat" "mangle $mss"; do
+        set -- $item
+        if ip6tables -t "$1" -S "$2" >/dev/null 2>&1; then return 1; fi
+    done
+    test -z "$(ip -6 route show exact "$tunnel_prefix/64")"
+}
+
+remove() {
+    test -f "$state/owner" && test "$(cat "$state/owner")" = "$marker" || return 0
+    for direction in -i -o; do
+        while ip6tables -w 5 -C FORWARD "$direction" "$tun" -j "$fwd" 2>/dev/null; do ip6tables -w 5 -D FORWARD "$direction" "$tun" -j "$fwd"; done
+        while ip6tables -w 5 -t mangle -C FORWARD "$direction" "$tun" -j "$mss" 2>/dev/null; do ip6tables -w 5 -t mangle -D FORWARD "$direction" "$tun" -j "$mss"; done
+    done
+    while ip6tables -w 5 -t nat -C POSTROUTING -o eth0.2 -j "$nat" 2>/dev/null; do ip6tables -w 5 -t nat -D POSTROUTING -o eth0.2 -j "$nat"; done
+    for item in "filter $fwd" "nat $nat" "mangle $mss"; do
+        set -- $item
+        if ip6tables -w 5 -t "$1" -S "$2" >/dev/null 2>&1; then ip6tables -w 5 -t "$1" -F "$2"; ip6tables -w 5 -t "$1" -X "$2"; fi
+    done
+    iptables -w 5 -D INPUT -i oray_vnc -s "$remote4/32" -d "$local4/32" -p gre -m comment --comment owner-b8-campus6 -j ACCEPT 2>/dev/null || true
+    ip6tables -w 5 -D INPUT -i "$tun" -s "$peer/128" -d "$host/128" -p ipv6-icmp -j ACCEPT 2>/dev/null || true
+    for source in "$prefix" "$peer/128"; do ip -6 rule del priority 30071 iif "$tun" from "$source" lookup 60071 2>/dev/null || true; done
+    ip -6 rule del priority 30072 iif eth0.2 to "$prefix" lookup 60072 2>/dev/null || true
+    for table in 60071 60072; do ip -6 route flush table "$table" 2>/dev/null || true; done
+    if ip link show dev "$tun" >/dev/null 2>&1; then ip tunnel del "$tun"; fi
+    rm -f "$state/owner" "$state/signature"
+}
+
+healthy() {
+    test -f "$state/signature"
+    test "$(cat "$state/signature")" = "$signature"
+    ip link show dev "$tun" | grep -q 'UP'
+    iptables -w 5 -C INPUT -i oray_vnc -s "$remote4/32" -d "$local4/32" -p gre -m comment --comment owner-b8-campus6 -j ACCEPT
+    ip6tables -w 5 -C INPUT -i "$tun" -s "$peer/128" -d "$host/128" -p ipv6-icmp -j ACCEPT
+    for direction in -i -o; do
+        ip6tables -w 5 -C FORWARD "$direction" "$tun" -j "$fwd"
+        ip6tables -w 5 -t mangle -C FORWARD "$direction" "$tun" -j "$mss"
+    done
+    ip6tables -w 5 -t nat -C POSTROUTING -o eth0.2 -j "$nat"
+    ip6tables -w 5 -C "$fwd" -j REJECT --reject-with icmp6-adm-prohibited
+    ip -6 rule show | grep -q "30072:.*to $prefix iif eth0.2 lookup 60072"
+    ip -6 route show table 60072 | grep -Fq "$prefix dev $tun"
+    for source in "$prefix" "$peer/128"; do
+        ip -6 rule show | grep -F "from ${source%/128} iif $tun lookup 60071" >/dev/null
+        for target in $targets; do
+            ip6tables -w 5 -t nat -C "$nat" -s "$source" -d "$target" -j SNAT --to-source "$own"
+            ip6tables -w 5 -C "$fwd" -i "$tun" -o eth0.2 -s "$source" -d "$target" -p tcp -m multiport --dports 80,443 -j ACCEPT
+        done
+    done
+    for target in $targets; do ip -6 route show table 60071 exact "$target" | grep -q "via $gateway dev eth0.2"; done
+}
+
+apply() {
+    ready
+    # Execute the health check in a separate shell: every failed check must fail.
+    if "$0" health >/dev/null 2>&1; then return; fi
+    remove
+    free_objects
+    printf '%s\n' "$marker" > "$state/owner"
+    ip tunnel add "$tun" mode gre local "$local4" remote "$remote4" ttl inherit nopmtudisc dev oray_vnc
+    ip link set dev "$tun" mtu 1280 up
+    ip -6 addr add "$host/64" dev "$tun" nodad
+    iptables -w 5 -I INPUT 1 -i oray_vnc -s "$remote4/32" -d "$local4/32" -p gre -m comment --comment owner-b8-campus6 -j ACCEPT
+    ip6tables -w 5 -I INPUT 1 -i "$tun" -s "$peer/128" -d "$host/128" -p ipv6-icmp -j ACCEPT
+    ip6tables -w 5 -N "$fwd"
+    ip6tables -w 5 -t nat -N "$nat"
+    ip6tables -w 5 -t mangle -N "$mss"
+    ip6tables -w 5 -t mangle -A "$mss" -p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1221:65535 -j TCPMSS --set-mss 1220
+    ip -6 route add unreachable default table 60071 metric 42760
+    ip -6 route add unreachable default table 60072 metric 42760
+    ip -6 route add table 60072 "$prefix" dev "$tun"
+    # Only forwarded replies arriving on the campus WAN use this return table.
+    # Locally generated Pugongying IPv6 UDP keeps its existing public route.
+    ip -6 rule add priority 30072 iif eth0.2 to "$prefix" lookup 60072
+    for source in "$prefix" "$peer/128"; do
+        ip -6 rule add priority 30071 iif "$tun" from "$source" lookup 60071
+        ip6tables -w 5 -A "$fwd" -i eth0.2 -o "$tun" -d "$source" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+        for target in $targets; do
+            ip6tables -w 5 -A "$fwd" -i "$tun" -o eth0.2 -s "$source" -d "$target" -p tcp -m multiport --dports 80,443 -j ACCEPT
+            ip6tables -w 5 -A "$fwd" -i "$tun" -o eth0.2 -s "$source" -d "$target" -p ipv6-icmp -j ACCEPT
+            ip6tables -w 5 -t nat -A "$nat" -s "$source" -d "$target" -j SNAT --to-source "$own"
+        done
+    done
+    for target in $targets; do ip -6 route add table 60071 "$target" via "$gateway" dev eth0.2; done
+    ip6tables -w 5 -A "$fwd" -j REJECT --reject-with icmp6-adm-prohibited
+    for direction in -i -o; do
+        ip6tables -w 5 -I FORWARD 1 "$direction" "$tun" -j "$fwd"
+        ip6tables -w 5 -t mangle -I FORWARD 1 "$direction" "$tun" -j "$mss"
+    done
+    ip6tables -w 5 -t nat -A POSTROUTING -o eth0.2 -j "$nat"
+    printf '%s\n' "$signature" > "$state/signature"
+}
+
+case "${1:-status}" in
+    check) ready; if [ ! -f "$state/owner" ]; then free_objects; fi; echo READY; exit;;
+    health) ready; healthy; exit;;
+    status) ip -d link show dev "$tun"; ip -6 rule show; ip -6 route show table 60071; ip -6 route show table 60072; ip6tables -t nat -L "$nat" -nvx; exit;;
+    run)
+        sleep_pid=''
+        trap '[ -z "$sleep_pid" ] || kill "$sleep_pid" 2>/dev/null || true; "$0" remove; exit 0' TERM INT HUP
+        while :; do "$0" apply || logger -t owner-b8-campus6 'B8 campus tunnel not ready'; sleep 30 & sleep_pid=$!; wait "$sleep_pid" || true; sleep_pid=''; done;;
+    apply|remove) ;;
+    *) echo 'usage: beijing-b8-campus6 check|apply|remove|status|health|run' >&2; exit 2;;
+esac
+mkdir -p "$state"
+exec 9>"$state/lock"
+flock -n 9 || exit 0
+if [ "$1" = remove ]; then remove; exit; fi
+trap 'code=$?; trap - EXIT; if [ "$code" != 0 ]; then set +e; remove; fi; exit "$code"' EXIT
+apply

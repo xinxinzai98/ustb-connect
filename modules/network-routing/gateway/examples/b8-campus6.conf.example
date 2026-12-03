@@ -1,0 +1,11 @@
+prefix=2001:db8:1234:3::/64
+targets=2001:db8:1234:4::80/128 2001:db8:1234:4::81/128
+device=example-gateway
+mac=02:00:00:00:00:01
+marker=example-b8
+source=2001:db8:1234:3::1
+local4=203.0.113.2
+local_cidr=203.0.113.2/24
+remote4=198.51.100.1
+tunnel_host=fd00:1234:1:1::2
+tunnel_peer=fd00:1234:1:1::1

@@ -1,0 +1,3 @@
+marker=example-router
+peer=fe80::2
+lan_ip=192.0.2.1/24

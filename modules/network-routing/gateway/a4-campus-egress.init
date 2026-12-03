@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+START=99
+STOP=10
+boot() {
+    /usr/sbin/a4-campus-egress boot </dev/null >/dev/null 2>&1 &
+}
+start() {
+    rm -f /var/run/a4-campus-egress.stopped
+    /usr/sbin/a4-campus-egress apply
+}
+stop() {
+    touch /var/run/a4-campus-egress.stopped
+    /usr/sbin/a4-campus-egress remove
+}
+reload() { start; }

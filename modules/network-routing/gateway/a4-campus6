@@ -1,0 +1,67 @@
+#!/bin/sh
+# Only these IPv6 targets use the existing A4 Pugongying neighbour.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ge_helper=${CAMPUS_EGRESS_LIB_DIR:-/usr/libexec/campus-egress}/config.sh
+if [ ! -r "$ge_helper" ]; then printf '%s\n' 'campus-egress: config helper missing' >&2; exit 2; fi
+. "$ge_helper"
+ge_load a4-campus6 peer:ip6 marker:label lan_ip:cidr4
+umask 077
+dir=/etc/a4-campus6
+state=/tmp/a4-campus6
+table=60070
+priority=88
+
+targets() { awk 'NF && $1 !~ /^#/ && !seen[$1]++ {print $1}' "$dir/targets.txt"; }
+check() {
+    ge_marker "$dir/installed" "$marker"
+    test -e /tmp/upinit_finished
+    ge_has_lan br-lan "$lan_ip"
+    ge_private "$dir/targets.txt" && test -s "$dir/targets.txt"
+    for target in $(targets); do
+        printf '%s\n' "$target" | grep -Eq '^[23][0-9a-fA-F:]+/128$'
+        ip -6 route show exact "$target" >/dev/null
+    done
+    rule=$(ip -6 rule show | awk '$1=="88:"')
+    [ -z "$rule" ] || printf '%s\n' "$rule" | grep -Eq '^88:[[:space:]]+from all iif br-lan lookup 60070[[:space:]]*$'
+}
+remove() {
+    ge_marker "$dir/installed" "$marker"
+    while ip -6 rule del priority "$priority" iif br-lan lookup "$table" 2>/dev/null; do :; done
+    if [ -f "$state/targets" ]; then
+        while IFS= read -r target; do
+            ip -6 route del table "$table" "$target" via "$peer" dev br-lan proto 186 metric 4 2>/dev/null || true
+        done < "$state/targets"
+    fi
+}
+apply() {
+    check
+    for target in $(targets); do
+        ip -6 route replace table "$table" "$target" via "$peer" dev br-lan proto 186 metric 4 expires 45
+    done
+    targets > "$state/targets"
+    if ! ip -6 rule show | grep -Eq '^88:[[:space:]]+from all iif br-lan lookup 60070[[:space:]]*$'; then
+        ip -6 rule add priority "$priority" iif br-lan lookup "$table"
+    fi
+}
+
+mode=${1:-status}
+case "$mode" in
+    status)
+        ip -6 rule show | grep -E '^88:' || true
+        ip -6 route show table "$table"
+        exit;;
+    run)
+        sleep_pid=''
+        trap '[ -z "$sleep_pid" ] || kill "$sleep_pid" 2>/dev/null || true; "$0" remove; exit 0' TERM INT HUP
+        while :; do
+            "$0" apply || logger -t a4-campus6 'LAN or initialization not ready; preserve native networking'
+            sleep 10 & sleep_pid=$!; wait "$sleep_pid" || true; sleep_pid=''
+        done;;
+    apply|remove|check) ;;
+    *) echo 'usage: a4-campus6 apply|remove|check|run|status' >&2; exit 2;;
+esac
+mkdir -p "$state"
+exec 9>"$state/lock"
+flock -w 5 9
+"$mode"

@@ -1,0 +1,11 @@
+marker=example-router
+campus_prefix=2001:db8:1234:1::/64
+wan_mac=02:00:00:00:00:01
+own=2001:db8:1234:1::1
+campus4=198.51.100.3
+uidhash=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+protected_mac=02:00:00:00:00:30
+protected_ip=2001:db8:1234:1::30
+protected_alias=2001:db8:1234:1::31
+deny_name=protected-fixture
+legacy_nas=2001:db8:1234:1::10

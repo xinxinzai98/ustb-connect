@@ -1,0 +1,459 @@
+#!/bin/sh
+# Normal campus mv6 association for verified physical LAN neighbors.
+# ponytail: bounded to sixteen active addresses; discovery uses existing LAN tables.
+set -eu
+set -f
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+conf=/etc/owner-campus6-link
+state=$conf/state
+chain=OWNER_AUTO6_PROBE
+echo6=2607:f2d8:1:3c::4
+portal6=2001:da8:ad:3212::3
+
+number() { case "$1" in ''|*[!0-9]*) return 1;; esac; test "${#1}" -le 11; }
+
+# Pure decision boundary, also used by the offline contract check.
+decision() {
+    # now, failures, last_failure, last_attempt, enabled, blocked, own_session,
+    # original_public, target_public
+    for value in "$@"; do number "$value" || return 2; done
+    test "$#" = 9 || return 2
+    if [ "$6" = 1 ]; then echo ManualReviewRequired
+    elif [ "$7" != 1 ]; then echo OriginalBindingProtected
+    elif [ "$8" != 1 ]; then echo OriginalEgressUnavailable
+    elif [ "$9" = 1 ]; then echo Online
+    elif [ "$5" != 1 ]; then echo AuthenticationDisabled
+    elif [ "$3" = 0 ] || [ "$1" -lt "$3" ] || [ $(( $1 - $3 )) -gt 300 ] || [ "$2" -lt 2 ]; then echo ConfirmingFailure
+    elif [ "$1" -lt "$4" ] || [ $(( $1 - $4 )) -lt 3600 ]; then echo AssociationCooldown
+    else echo Associate
+    fi
+}
+
+canon6() {
+    case "$1" in ''|*[!0-9a-fA-F:]*) return 1;; esac
+    ip -6 route get "$1" 2>/dev/null | awk 'NR==1 {if($1=="local")print $2;else if($1!="unreachable")print $1}'
+}
+
+checked_redirect() {
+    location=$1; expected=$2
+    case "$location" in http://202.204.48.82/1.htm\?*) ;; *) return 1;; esac
+    case "$location" in *'#'*|*' '*|*'\r'*|*'\n'*) return 1;; esac
+    query=${location#*\?}; count=0; urls=0; raw=
+    oldifs=$IFS; IFS='&'
+    for item in $query; do
+        case "$item" in
+            mv6=*) count=$((count+1)); raw=${item#mv6=};;
+            url=*) urls=$((urls+1));;
+            *) IFS=$oldifs; return 1;;
+        esac
+    done
+    IFS=$oldifs
+    test "$count" = 1 && test "$urls" -le 1 || return 1
+    raw=$(printf '%s' "$raw" | sed 's/%3[Aa]/:/g')
+    expanded_own=$(printf '%s\n' "$own" | awk '
+        function emit(v) {if(v !~ /^[0-9a-fA-F]+$/ || length(v)>4)exit 1;while(length(v)<4)v="0"v;printf "%s%s",(written++?":":""),v}
+        {n=split($0,half,"::"); if(n>2)exit 1
+         left=half[1]!=""?split(half[1],a,":"):0; right=n==2 && half[2]!=""?split(half[2],b,":"):0
+         zeros=8-left-right; if((n==1 && zeros!=0)||(n==2 && zeros<=0))exit 1
+         for(i=1;i<=left;i++)emit(a[i]); for(i=1;i<=zeros;i++)emit("0");
+         for(i=1;i<=right;i++)emit(b[i])}') || return 1
+    test "${#expanded_own}" = 39 || return 1
+    case "$raw" in
+        *:*) restore_value=$expanded_own;;
+        *) test "${#raw}" = 32 || return 1
+           restore_value=$(printf '%s' "$expanded_own" | tr -d ':')
+           raw=$(printf '%s' "$raw" | sed 's/\(....\)/\1:/g;s/:$//');;
+    esac
+    test "$(canon6 "$raw")" = "$expected" || return 1
+    TARGET_URL=$location
+    RESTORE_URL=$(printf '%s' "$location" | sed "s/mv6=[^&]*/mv6=$restore_value/")
+}
+
+identity() {
+    ge_load owner-campus6-link marker:label wan_mac:mac own:ip6 campus4:ip4 uidhash:hash campus_prefix:network6 protected_mac:mac protected_ip:ip6 protected_alias:ip6 deny_name:label legacy_nas:ip6
+    ge_marker /etc/owner-root/installed "$marker"
+    test "$(cat /sys/class/net/eth0.2/address)" = "$wan_mac"
+    test "$(ip -o -4 addr show dev eth0.2 | awk 'NR==1 {split($4,a,"/");print a[1]}')" = "$campus4"
+    test "$(ip -o -6 addr show dev eth0.2 scope global | awk '!/tentative|deprecated|dadfailed/ {split($4,a,"/");print a[1]}')" = "$own"
+    for file in "$conf/enabled" "$conf/devices"; do
+        ge_private "$file"
+    done
+    case "$(cat "$conf/enabled")" in 0|1) ;; *) return 1;; esac
+    if [ -f "$conf/discovery.enabled" ]; then
+        ge_private "$conf/discovery.enabled"
+        case "$(cat "$conf/discovery.enabled")" in 0|1|2) ;; *) return 1;; esac
+    fi
+    awk 'NF && $1 !~ /^#/ {if(NF!=4 || ++names[$1]>1 || ++ips[$3]>1 || ++slots[$4]>1 || ++n>16)exit 1}' "$conf/devices"
+}
+
+discovery_enabled() { test -f "$conf/discovery.enabled" && test "$(cat "$conf/discovery.enabled")" = 1; }
+
+physical_ports() (
+    set +f
+    for member in "${1:-/sys/class/net/br-lan/brif}"/*/port_no; do
+        parent=${member%/port_no}; iface=${parent##*/}
+        case "$iface" in eth0.1|ra[0-9]*|rax[0-9]*) ;; *) continue;; esac
+        hex=$(cat "$member"); printf '%s %s\n' "$((hex))" "$iface"
+    done
+)
+
+discover_devices() {
+    case "$1" in
+        live) destination=$conf; scratch=/tmp/owner-campus6-discovery;;
+        preview) destination=/tmp/owner-campus6-discovery-preview; scratch=$destination/input;;
+        observe) destination=$conf/observed; scratch=/tmp/owner-campus6-discovery-observed;;
+        *) return 2;;
+    esac
+    mkdir -p "$destination" "$scratch"
+    ge_private_dir "$destination" && ge_private_dir "$scratch" ||
+        ge_fail 'missing or unprotected discovery directory'
+    physical_ports > "$scratch/ports"
+    brctl showmacs br-lan > "$scratch/fdb"
+    if [ -r /tmp/dhcp.leases ]; then cat /tmp/dhcp.leases > "$scratch/leases"; else : > "$scratch/leases"; fi
+    ip -6 neigh show dev br-lan > "$scratch/neighbors"
+    awk '$2=="lladdr" && $4 ~ /^(REACHABLE|PERMANENT)$/ {print $3,$1}' "$scratch/neighbors" > "$scratch/confirmed"
+    ip -6 route show dev br-lan > "$scratch/routes"
+    if [ ! -e "$destination/discovery.tsv" ] && [ ! -L "$destination/discovery.tsv" ]; then
+        : > "$destination/discovery.tsv"
+    fi
+    if [ ! -e "$destination/excluded-macs" ] && [ ! -L "$destination/excluded-macs" ]; then
+        printf '%s\n' "$protected_mac" > "$destination/excluded-macs"
+    fi
+    ge_private "$destination/discovery.tsv" && ge_private "$destination/excluded-macs" ||
+        ge_fail 'unprotected discovery registry or exclusion list'
+    cp "$conf/devices" "$scratch/seed"
+    awk -v mode=candidates -v own="$own" -v scope="${campus_prefix%::/64}" -v denied_mac="$protected_mac" -v denied_ip="$protected_ip" -v denied_alias="$protected_alias" -v denied_name="$deny_name" -f /usr/libexec/owner-campus6-discovery.awk \
+        "$scratch/ports" "$scratch/fdb" "$scratch/leases" "$scratch/neighbors" "$scratch/routes" \
+        "$destination/discovery.tsv" "$scratch/seed" "$destination/excluded-macs" "$scratch/confirmed" > "$scratch/candidates"
+    # A unicast echo triggers ordinary neighbor validation even when a host blocks
+    # echo replies. Wait once for the kernel's DELAY -> unicast NS/NA sequence.
+    refresh=0
+    while read -r candidate_mac candidate_ip; do
+        test "$(canon6 "$candidate_ip")" = "$candidate_ip" || continue
+        if ip -6 neigh show dev br-lan to "$candidate_ip" | grep -Eq ' (REACHABLE|PERMANENT)$'; then continue; fi
+        if ping6 -I br-lan -c 1 -W 1 "$candidate_ip" >/dev/null 2>&1; then
+            printf '%s %s\n' "$candidate_mac" "$candidate_ip" >> "$scratch/confirmed"
+        fi
+        refresh=1
+    done < "$scratch/candidates"
+    if [ "$refresh" = 1 ]; then sleep 6; fi
+    ip -6 neigh show dev br-lan > "$scratch/neighbors"
+    brctl showmacs br-lan > "$scratch/fdb"
+    awk -v mode=reconcile -v own="$own" -v scope="${campus_prefix%::/64}" -v denied_mac="$protected_mac" -v denied_ip="$protected_ip" -v denied_alias="$protected_alias" -v denied_name="$deny_name" -v now="$(date +%s)" \
+        -v registry_out="$destination/discovery.next" -v devices_out="$destination/devices.next" \
+        -v active_out="$destination/discovery.active.next" -v exclusions_out="$destination/excluded-macs.next" \
+        -f /usr/libexec/owner-campus6-discovery.awk \
+        "$scratch/ports" "$scratch/fdb" "$scratch/leases" "$scratch/neighbors" "$scratch/routes" \
+        "$destination/discovery.tsv" "$scratch/seed" "$destination/excluded-macs" "$scratch/confirmed" > "$destination/discovery.json.next"
+    mv "$destination/discovery.next" "$destination/discovery.tsv"
+    mv "$destination/discovery.active.next" "$destination/discovery.active"
+    mv "$destination/excluded-macs.next" "$destination/excluded-macs"
+    mv "$destination/discovery.json.next" "$destination/discovery.json"
+    mv "$destination/devices.next" "$destination/devices"
+    if [ "$1" = preview ]; then cat "$destination/discovery.json" "$destination/devices"; fi
+}
+
+device() {
+    name=$1; mac=$2; addr=$3; slot=$4
+    printf '%s\n' "$name" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_-]{0,23}$' || return 1
+    printf '%s\n' "$mac" | grep -Eq '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || return 1
+    # Protected devices are excluded by both physical identity and its known IPv6 aliases.
+    test "$mac" != "$protected_mac" || return 1
+    case "$addr" in
+        "$own"|"$protected_ip"|"$protected_alias") return 1;;
+        "${campus_prefix%::/64}:"*) ;;
+        *) return 1;;
+    esac
+    case "$slot" in 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15) ;; *) return 1;; esac
+    test "$(canon6 "$addr")" = "$addr" || return 1
+    first=$((18000+slot*32)); last=$((first+31))
+    test "$(cat /proc/sys/net/ipv4/ip_local_port_range | awk '{print $1}')" -gt 18511
+}
+
+known_neighbor() {
+    if discovery_enabled; then
+        awk -v m="$mac" -v a="$addr" '$1==m && $2==a {ok=1} END {exit !ok}' "$conf/discovery.active" || return 1
+    fi
+    ip -6 neigh show dev br-lan to "$addr" | awk -v wanted="$mac" '$2=="lladdr" && $3==wanted && $4 ~ /^(REACHABLE|STALE|DELAY|PROBE|PERMANENT)$/ {found=1} END {exit !found}'
+}
+
+prepare_probes() {
+    ip6tables -w 5 -t nat -N "$chain" 2>/dev/null || ip6tables -w 5 -t nat -S "$chain" >/dev/null
+    if ! ip6tables -w 5 -t nat -C POSTROUTING -s "$own/128" -o eth0.2 -p tcp --sport 18000:18511 -m comment --comment OWNER_AUTO6_PROBES -j "$chain" 2>/dev/null; then
+        ip6tables -w 5 -t nat -I POSTROUTING 1 -s "$own/128" -o eth0.2 -p tcp --sport 18000:18511 -m comment --comment OWNER_AUTO6_PROBES -j "$chain"
+    fi
+    signature=$(sha256sum "$conf/devices" /usr/libexec/owner-campus6-discovery.awk /usr/sbin/owner-campus6-link | sha256sum | awk '{print $1}')
+    old_signature=$(cat /tmp/owner-campus6-probe.signature 2>/dev/null || true)
+    if [ "$signature" != "$old_signature" ]; then
+        # This chain handles only our own reserved-port probes; user traffic and
+        # established conntrack entries are untouched by rebuilding it.
+        ip6tables -w 5 -t nat -F "$chain"
+        printf '%s\n' "$signature" > /tmp/owner-campus6-probe.signature
+    fi
+}
+
+probe_rules() {
+    for pair in "$echo6 443" "$portal6 80"; do
+        set -- $pair; dest=$1; port=$2
+        if ! ip6tables -w 5 -t nat -C "$chain" -d "$dest/128" -p tcp --sport "$first:$last" --dport "$port" -m comment --comment "OWNER_AUTO6_$name" -j SNAT --to-source "$addr" 2>/dev/null; then
+            ip6tables -w 5 -t nat -A "$chain" -d "$dest/128" -p tcp --sport "$first:$last" --dport "$port" -m comment --comment "OWNER_AUTO6_$name" -j SNAT --to-source "$addr"
+        fi
+    done
+}
+
+native_active() {
+    if [ "$addr" = "$legacy_nas" ]; then
+        ip6tables -w 5 -t nat -C OWNER_BJ_LAN6 -s "$addr/128" -m comment --comment OWNER_NAS_NATIVE6 -j RETURN
+    else ip6tables -w 5 -t nat -C OWNER_BJ_LAN6 -s "$addr/128" -m comment --comment "OWNER_AUTO6_NATIVE_$name" -j RETURN 2>/dev/null
+    fi
+}
+
+native_apply() {
+    if native_active; then return; fi
+    if [ "$addr" != "$legacy_nas" ]; then
+        ip6tables -w 5 -t nat -I OWNER_BJ_LAN6 1 -s "$addr/128" -m comment --comment "OWNER_AUTO6_NATIVE_$name" -j RETURN
+    fi
+}
+
+native_remove() {
+    while ip6tables -w 5 -t nat -C OWNER_BJ_LAN6 -s "$addr/128" -m comment --comment "OWNER_AUTO6_NATIVE_$name" -j RETURN 2>/dev/null; do
+        ip6tables -w 5 -t nat -D OWNER_BJ_LAN6 -s "$addr/128" -m comment --comment "OWNER_AUTO6_NATIVE_$name" -j RETURN
+    done
+}
+
+prune_retired_native() {
+    ip6tables -t nat -S OWNER_BJ_LAN6 | awk '/--comment OWNER_AUTO6_NATIVE_/ {for(i=1;i<=NF;i++){if($i=="-s")a=$(i+1);if($i=="--comment")n=$(i+1)};print a,n}' |
+    while read -r retired_address retired_tag; do
+        retired_name=${retired_tag#OWNER_AUTO6_NATIVE_}
+        if ! awk -v n="$retired_name" -v a="${retired_address%/128}" '$1==n && $3==a {ok=1} END {exit !ok}' "$conf/devices"; then
+            ip6tables -w 5 -t nat -D OWNER_BJ_LAN6 -s "$retired_address" -m comment --comment "$retired_tag" -j RETURN
+        fi
+    done
+}
+remove_probes() {
+    while ip6tables -w 5 -t nat -C POSTROUTING -s "$own/128" -o eth0.2 -p tcp --sport 18000:18511 -m comment --comment OWNER_AUTO6_PROBES -j "$chain" 2>/dev/null; do
+        ip6tables -w 5 -t nat -D POSTROUTING -s "$own/128" -o eth0.2 -p tcp --sport 18000:18511 -m comment --comment OWNER_AUTO6_PROBES -j "$chain" || return 1
+    done
+    if ip6tables -w 5 -t nat -S "$chain" >/dev/null 2>&1; then
+        ip6tables -w 5 -t nat -F "$chain"
+        ip6tables -w 5 -t nat -X "$chain"
+    fi
+}
+
+curl_base() {
+    curl --disable --noproxy '*' --connect-timeout 2 --max-time 5 --max-filesize 262144 -fsS "$@"
+}
+
+public() {
+    expected=$1; range=$2
+    if [ "$range" = original ]; then
+        body=$(curl_base -6 --interface "$own" --resolve "api6.ipify.org:443:[$echo6]" https://api6.ipify.org/ 2>/dev/null) || return 1
+    else
+        body=$(curl_base -6 --interface "$own" --local-port "$first-$last" --resolve "api6.ipify.org:443:[$echo6]" https://api6.ipify.org/ 2>/dev/null) || return 1
+    fi
+    test "$(canon6 "$body")" = "$expected"
+}
+
+status_json() {
+    sed -n 's/^[[:space:]]*dr1002[[:space:]]*(\({.*}\))[[:space:]]*;*[[:space:]]*$/\1/p'
+}
+
+sample_session() {
+    raw=$(curl_base -4 --interface eth0.2 'http://202.204.48.66/drcom/chkstatus?callback=dr1002&jsVersion=4.1&lang=zh') || return 1
+    json=$(printf '%s' "$raw" | status_json)
+    test -n "$json" || return 1
+    result=$(printf '%s' "$json" | jsonfilter -e '@.result') || return 1
+    bound4=$(printf '%s' "$json" | jsonfilter -e '@.v4ip' || true)
+    bound6=$(printf '%s' "$json" | jsonfilter -e '@.v6ip' || true)
+    hash=$(printf '%s' "$(printf '%s' "$json" | jsonfilter -e '@.uid' || true)" | sha256sum | awk '{print $1}')
+    test "$result" = 1 && test "$bound4" = "$campus4" && test "$hash" = "$uidhash" || return 1
+    bound6=$(canon6 "$bound6") || return 1
+}
+
+load_state() {
+    file=$state/$name.json
+    failures=0; last_failure=0
+    if [ -f "$file" ]; then
+        failures=$(jsonfilter -i "$file" -e '@.failures')
+        last_failure=$(jsonfilter -i "$file" -e '@.last_failure')
+        number "$failures" && number "$last_failure"
+        test "$failures" -le 3
+        if [ "$(jsonfilter -i "$file" -e '@.ipv6')" != "$addr" ]; then failures=0;last_failure=0;fi
+    fi
+    global=$state/global.json
+    test "$(ls -ln "$global" | awk '{print $1":"$3}')" = '-rw-------:0'
+    last_attempt=$(jsonfilter -i "$global" -e '@.last_attempt')
+    associations=$(jsonfilter -i "$global" -e '@.associations')
+    restores=$(jsonfilter -i "$global" -e '@.restores')
+    blocked=$(jsonfilter -i "$global" -e '@.blocked')
+    for value in "$last_attempt" "$associations" "$restores" "$blocked"; do number "$value"; done
+    test "$blocked" -le 1 && test "$restores" -le 2
+}
+
+save_global() {
+    printf '{"last_attempt":%s,"associations":%s,"restores":%s,"blocked":%s}\n' "$last_attempt" "$associations" "$restores" "$blocked" >"$global.new" || return 1
+    mv "$global.new" "$global" || return 1
+}
+
+save_device() {
+    printf '{"name":"%s","mac":"%s","ipv6":"%s","failures":%s,"last_failure":%s,"observed_at":%s,"status":"%s"}\n' "$name" "$mac" "$addr" "$failures" "$last_failure" "$now" "$status" >"$file.new" || return 1
+    mv "$file.new" "$file" || return 1
+    cat "$file"
+}
+
+normal_redirect() {
+    headers=$(curl_base -6 --interface "$own" --local-port "$first-$last" --resolve "login.ustb.edu.cn:80:[$portal6]" -D - -o /dev/null http://login.ustb.edu.cn/1.htm) || return 1
+    location=$(printf '%s\n' "$headers" | sed -n 's/^[Ll]ocation:[[:space:]]*//p' | tr -d '\r')
+    test "$(printf '%s\n' "$location" | grep -c .)" = 1 || return 1
+    checked_redirect "$location" "$addr" || return 1
+}
+
+capture_existing() (
+    target_name=$name
+    while read -r a b c d rest; do
+        case "$a" in ''|\#*|"$target_name") continue;; esac
+        device "$a" "$b" "$c" "$d" || exit 1
+        if known_neighbor && native_active; then
+            public "$addr" target || exit 1
+            printf '%s %s %s %s\n' "$name" "$mac" "$addr" "$slot"
+        fi
+    done < "$conf/devices"
+)
+
+protected_healthy() (
+    while read -r a b c d; do
+        device "$a" "$b" "$c" "$d" || exit 1
+        public "$addr" target || exit 1
+    done < "$guardfile"
+)
+
+first_failed_protected() (
+    while read -r a b c d; do
+        device "$a" "$b" "$c" "$d" || exit 1
+        if ! public "$addr" target; then printf '%s %s %s %s\n' "$name" "$mac" "$addr" "$slot"; exit 0; fi
+    done < "$guardfile"
+)
+
+protected_restore_url() (
+    set -- $1
+    device "$@" && known_neighbor && normal_redirect || exit 1
+    printf '%s' "$TARGET_URL"
+)
+
+owned_attempt_binding() {
+    case "$bound6" in "$own"|"$addr") return 0;; esac
+    awk -v a="$bound6" '$3==a {ok=1} END {exit !ok}' "$guardfile"
+}
+
+associate() {
+    config_hash=$(sha256sum "$conf/devices" | awk '{print $1}')
+    guardfile=$state/protected-$name.tsv
+    capture_existing > "$guardfile.next" || return 1
+    mv "$guardfile.next" "$guardfile" || return 1
+    normal_redirect || return 1
+    sample_session && test "$bound6" = "$own" && public "$own" original && known_neighbor || return 1
+    if public "$addr" target; then status=Online; return; fi
+    test "$(cat "$conf/enabled")" = 1 && test "$(sha256sum "$conf/devices" | awk '{print $1}')" = "$config_hash" || return 1
+    # Reserve the global hourly budget durably before the first request.
+    last_attempt=$now; associations=$((associations+1)); restores=0; blocked=1; save_global || return 1
+    status=RequestOutcomeUnknown; failures=0; last_failure=0; save_device || return 1
+    curl_base -4 --interface eth0.2 -o /dev/null "$TARGET_URL" >/dev/null 2>&1 || true
+    if sample_session && test "$bound6" = "$own" && public "$own" original && public "$addr" target && protected_healthy; then
+        blocked=0; save_global || return 1; status=Associated; return
+    fi
+    # A new address must preserve previously working independent addresses too.
+    # At most two total normal restores: original router first, then a previously
+    # healthy owned source. An unknown or protected binding is never overwritten.
+    for retry in 1 2; do
+        sample_session || break
+        owned_attempt_binding || break
+        restore_target=$RESTORE_URL
+        # The portal's single v6ip field can name the new address while the
+        # router still works. Restore an actually failed prior source first.
+        if public "$own" original; then
+            failed_source=$(first_failed_protected) || break
+            if [ -z "$failed_source" ]; then break; fi
+            restore_target=$(protected_restore_url "$failed_source") || break
+        fi
+        restores=$((restores+1)); save_global || return 1
+        curl_base -4 --interface eth0.2 -o /dev/null "$restore_target" >/dev/null 2>&1 || true
+    done
+    status=ManualReviewRequired
+}
+
+cycle() {
+    mode=$1
+    identity
+    if [ "$mode" = run ]; then
+        if discovery_enabled; then discover_devices live
+        elif [ -f "$conf/discovery.enabled" ] && [ "$(cat "$conf/discovery.enabled")" = 2 ]; then discover_devices observe
+        fi
+    fi
+    enabled=$(cat "$conf/enabled")
+    # Validate the entire file before applying rules or considering a request.
+    prepare_probes
+    while read -r a b c d rest; do
+        case "$a" in ''|\#*) continue;; esac
+        device "$a" "$b" "$c" "$d"
+        probe_rules
+    done <"$conf/devices"
+    if [ "$mode" = run ]; then prune_retired_native; fi
+    while read -r a b c d rest; do
+        case "$a" in ''|\#*) continue;; esac
+        device "$a" "$b" "$c" "$d" || { echo InvalidProtectedDevice >&2; return 1; }
+        load_state
+        now=$(date +%s); status=DeviceNotPresent
+        session_ok=0; original_ok=0; target_ok=0
+        if ! known_neighbor; then
+            failures=0; last_failure=0
+            if [ "$mode" = run ]; then native_remove; fi
+        else
+            if sample_session && [ "$bound6" = "$own" ]; then session_ok=1; fi
+            if public "$own" original; then original_ok=1; fi
+            if public "$addr" target; then target_ok=1; fi
+            status=$(decision "$now" "$failures" "$last_failure" "$last_attempt" "$enabled" "$blocked" "$session_ok" "$original_ok" "$target_ok")
+            case "$status" in
+                Online|OriginalBindingProtected|OriginalEgressUnavailable|ManualReviewRequired|AuthenticationDisabled)
+                    failures=0; last_failure=0;;
+                *)
+                    if [ "$last_failure" = 0 ] || [ "$now" -lt "$last_failure" ] || [ $((now-last_failure)) -gt 300 ]; then failures=0; fi
+                    if [ "$failures" -lt 3 ]; then failures=$((failures+1)); fi
+                    last_failure=$now;;
+            esac
+            if [ "$status" = Associate ]; then
+                if [ "$mode" = probe ]; then status=WouldAssociateNoRequest
+                else associate || status=PreflightChangedNoRequest; fi
+            fi
+            if [ "$mode" = run ]; then
+                case "$status" in Online|Associated) native_apply;;
+                    *) if [ "$target_ok" = 0 ]; then native_remove; fi;;
+                esac
+            fi
+        fi
+        if [ "$mode" = run ]; then save_device
+        else printf '{"name":"%s","ipv6":"%s","status":"%s","original_ok":%s,"target_ok":%s,"authentication_requests":0}\n' "$name" "$addr" "$status" "${original_ok:-0}" "${target_ok:-0}"; fi
+    done <"$conf/devices"
+}
+
+ge_helper=${CAMPUS_EGRESS_LIB_DIR:-/usr/libexec/campus-egress}/config.sh
+if [ ! -r "$ge_helper" ]; then printf '%s\n' 'campus-egress: config helper missing' >&2; exit 2; fi
+. "$ge_helper"
+
+case "${1:-status}" in
+    decision) shift; decision "$@";;
+    status)
+        identity; cat "$conf/enabled" "$conf/devices" "$state/global.json"
+        if discovery_enabled; then cat "$conf/discovery.json"
+        elif [ -f "$conf/observed/discovery.json" ]; then cat "$conf/observed/discovery.json"; fi
+        while read -r a b c d rest; do case "$a" in ''|\#*)continue;;esac; if [ -f "$state/$a.json" ]; then cat "$state/$a.json"; fi; done < "$conf/devices";;
+    discover-preview) identity; exec 9>/var/run/owner-campus6-discovery-preview.lock; flock -n 9; discover_devices preview;;
+    probe) identity; exec 9>/var/run/owner-campus6-link.lock; flock -n 9; cycle probe;;
+    cycle) identity; exec 9>/var/run/owner-campus6-link.lock; flock -n 9; cycle run;;
+    run)
+        identity; exec 8>/var/run/owner-campus6-run.lock; flock -n 8
+        trap 'remove_probes; exit 0' TERM INT HUP
+        while :; do "$0" cycle || logger -t owner-campus6-link 'Observation failed; no new association'; sleep 60 & wait $! || true; done;;
+    remove-probes) identity; remove_probes;;
+    *) echo 'usage: owner-campus6-link status|probe|cycle|run|discover-preview|remove-probes' >&2; exit 2;;
+esac

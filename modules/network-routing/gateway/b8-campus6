@@ -1,0 +1,138 @@
+#!/bin/sh
+# Two IPv6 web destinations through the existing Beijing campus exit.
+set -eu
+PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+ge_helper=${CAMPUS_EGRESS_LIB_DIR:-/usr/libexec/campus-egress}/config.sh
+if [ ! -r "$ge_helper" ]; then printf '%s\n' 'campus-egress: config helper missing' >&2; exit 2; fi
+. "$ge_helper"
+ge_load b8-campus6 device:label mac:mac marker:label prefix:network6 source:ip6 targets:targets6 local4:ip4 remote4:ip4 local_cidr:cidr4 tunnel_host:ip6 tunnel_peer:ip6
+umask 077
+test "$(id -u)" = 0
+test "$(hostname)" = "$device"
+test "$(cat /sys/class/net/eno3/address)" = "$mac"
+dir=/var/lib/owner-b8-campus6
+tun=ownerb8bj6
+chain=OWNER_B8C6_SERVER
+table=60073
+priority=30073
+
+acquire() {
+    if [ -e "$dir/owner" ]; then
+        test "$(cat "$dir/owner")" = "$marker"
+    else
+    test ! -e /sys/class/net/"$tun"
+    test -z "$(ip -6 route show table "$table" 2>/dev/null || true)"
+    if ip -6 rule show | grep -Eq '^30073:|lookup 60073( |$)'; then return 1; fi
+    if ip6tables -S "$chain" >/dev/null 2>&1; then return 1; fi
+    mkdir -p "$dir"
+    cat /proc/sys/net/ipv6/conf/eno3/forwarding > "$dir/original-forwarding"
+    printf '%s\n' "$marker" > "$dir/owner"
+    fi
+    if [ ! -f "$dir/original-global-forwarding" ]; then
+        cat /proc/sys/net/ipv6/conf/all/forwarding > "$dir/original-global-forwarding"
+        : > "$dir/original-interface-forwarding"
+        for file in /proc/sys/net/ipv6/conf/*/forwarding; do
+            name=$(basename "$(dirname "$file")")
+            case "$name" in all|"$tun") continue;; eno3) value=$(cat "$dir/original-forwarding");; *) value=$(cat "$file");; esac
+            printf '%s %s\n' "$name" "$value" >> "$dir/original-interface-forwarding"
+        done
+    fi
+}
+
+guard() {
+    # Keep these exact-destination rules during service stops: the core might
+    # still steer these destinations here. An unreachable fallback prevents loops.
+    if ! ip -6 route show table "$table" | grep -q '^unreachable default '; then
+        ip -6 route add unreachable default table "$table" metric 42760
+    fi
+    for target in $targets; do
+        if ! ip -6 rule show | grep -F "to ${target%/128} lookup $table" >/dev/null; then
+            ip -6 rule add priority "$priority" to "$target" lookup "$table"
+        fi
+    done
+}
+
+healthy() {
+    test "$(cat /proc/sys/net/ipv6/conf/all/forwarding)" = 1
+    test "$(cat /proc/sys/net/ipv6/conf/eno3/forwarding)" = 1
+    test "$(cat /proc/sys/net/ipv6/conf/$tun/forwarding)" = 1
+    ip -d link show "$tun" | grep -Fq "remote $remote4 local $local4"
+    ip6tables -w 5 -C FORWARD -j "$chain"
+    test "$(ip6tables -S FORWARD | awk '$1=="-A" {print;exit}')" = "-A FORWARD -j $chain"
+    ip6tables -w 5 -C "$chain" -j REJECT --reject-with icmp6-adm-prohibited
+    ip6tables -w 5 -C "$chain" -i "$tun" -o eno3 -d "$prefix" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    for target in $targets; do
+        ip -6 route show table "$table" exact "$target" | grep -q "dev $tun.*src $source"
+        ip6tables -w 5 -C "$chain" -i eno3 -o "$tun" -s "$prefix" -d "$target" -p tcp -m multiport --dports 80,443 -j ACCEPT
+    done
+}
+
+remove() {
+    test -f "$dir/owner" && test "$(cat "$dir/owner")" = "$marker" || return 0
+    if [ -f "$dir/original-global-forwarding" ]; then
+        cat "$dir/original-global-forwarding" > /proc/sys/net/ipv6/conf/all/forwarding
+        while read -r name value; do
+            if [ -f "/proc/sys/net/ipv6/conf/$name/forwarding" ]; then printf '%s\n' "$value" > "/proc/sys/net/ipv6/conf/$name/forwarding"; fi
+        done < "$dir/original-interface-forwarding"
+    else
+        cat "$dir/original-forwarding" > /proc/sys/net/ipv6/conf/eno3/forwarding
+    fi
+    while ip6tables -w 5 -C FORWARD -j "$chain" 2>/dev/null; do ip6tables -w 5 -D FORWARD -j "$chain"; done
+    for interface in eno3 "$tun"; do
+        while ip6tables -w 5 -C FORWARD -i "$interface" -j "$chain" 2>/dev/null; do ip6tables -w 5 -D FORWARD -i "$interface" -j "$chain"; done
+    done
+    if ip6tables -w 5 -S "$chain" >/dev/null 2>&1; then ip6tables -w 5 -F "$chain"; ip6tables -w 5 -X "$chain"; fi
+    if ip link show "$tun" >/dev/null 2>&1; then ip tunnel del "$tun"; fi
+}
+
+apply() {
+    acquire
+    guard
+    if "$0" health >/dev/null 2>&1; then return; fi
+    remove
+    ge_has_lan eno3 "$local_cidr"
+    test "${local_cidr%/*}" = "$local4"
+    ip -6 addr show dev eno3 | grep -qi "$source/128"
+    ip tunnel add "$tun" mode gre local "$local4" remote "$remote4" ttl inherit nopmtudisc dev eno3
+    ip link set "$tun" mtu 1280 up
+    ip -6 addr add "$tunnel_host/64" dev "$tun" nodad
+    for target in $targets; do ip -6 route add table "$table" "$target" via "$tunnel_peer" dev "$tun" src "$source"; done
+    ip6tables -w 5 -N "$chain"
+    ip6tables -w 5 -A "$chain" -i "$tun" -o eno3 -d "$prefix" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    for target in $targets; do
+        ip6tables -w 5 -A "$chain" -i eno3 -o "$tun" -s "$prefix" -d "$target" -p tcp -m multiport --dports 80,443 -j ACCEPT
+        ip6tables -w 5 -A "$chain" -i eno3 -o "$tun" -s "$prefix" -d "$target" -p ipv6-icmp -j ACCEPT
+    done
+    ip6tables -w 5 -A "$chain" -j REJECT --reject-with icmp6-adm-prohibited
+    # The baseline had global IPv6 forwarding disabled. This first hook keeps
+    # all other transit traffic rejected before enabling the kernel router gate.
+    ip6tables -w 5 -I FORWARD 1 -j "$chain"
+    echo 1 > /proc/sys/net/ipv6/conf/all/forwarding
+    echo 1 > /proc/sys/net/ipv6/conf/"$tun"/forwarding
+    echo 1 > /proc/sys/net/ipv6/conf/eno3/forwarding
+}
+
+case "${1:-status}" in
+    health) healthy; exit;;
+    status) ip -d link show "$tun"; ip -6 route show table "$table"; ip -6 rule show; ip6tables -L "$chain" -nvx; exit;;
+    run)
+        sleep_pid=''
+        trap '[ -z "$sleep_pid" ] || kill "$sleep_pid" 2>/dev/null || true; "$0" remove; exit 0' TERM INT HUP
+        while :; do "$0" apply || logger -t owner-b8-campus6 'B8 IPv6 tunnel not ready'; sleep 30 & sleep_pid=$!; wait "$sleep_pid" || true; sleep_pid=''; done;;
+    apply|remove|retire) ;;
+    *) echo 'usage: b8-campus6 apply|remove|retire|health|status|run' >&2; exit 2;;
+esac
+mkdir -p /run/owner-b8-campus6
+exec 9>/run/owner-b8-campus6/lock
+flock -n 9 || exit 0
+if [ "$1" = remove ]; then remove; exit; fi
+if [ "$1" = retire ]; then
+    # Invoke only after withdrawing the two core routes.
+    test "$(cat "$dir/owner")" = "$marker"
+    remove
+    for target in $targets; do ip -6 rule del priority "$priority" to "$target" lookup "$table"; done
+    ip -6 route flush table "$table"
+    exit
+fi
+trap 'code=$?; trap - EXIT; if [ "$code" != 0 ]; then set +e; remove; fi; exit "$code"' EXIT
+apply

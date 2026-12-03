@@ -1,0 +1,203 @@
+#!/bin/sh
+# Owned table 10421 and campus chains only. No default route is installed.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ge_helper=${CAMPUS_EGRESS_LIB_DIR:-/usr/libexec/campus-egress}/config.sh
+if [ ! -r "$ge_helper" ]; then printf '%s\n' 'campus-egress: config helper missing' >&2; exit 2; fi
+. "$ge_helper"
+ge_load a4-campus-egress lan_cidr:cidr4 lan_ip:cidr4 next_hop:ip4 relay_ip:ip4
+export PATH
+umask 077
+CONFIG=/etc/a4-campus-egress/targets.json
+ge_private "$CONFIG" || ge_fail 'missing or unprotected target catalog'
+STOPPED=/var/run/a4-campus-egress.stopped
+DISABLED=/etc/a4-campus-egress/disabled
+CHAIN=AM_IP_TRIAL
+NAT_CHAIN=A4_CAMPUS_SNAT
+DNS6_CHAIN=A4_CAMPUS_DNS6
+
+remove_dns6() {
+    while ip6tables -w 5 -t nat -C PREROUTING -i br-lan -j "$DNS6_CHAIN" 2>/dev/null; do
+        ip6tables -w 5 -t nat -D PREROUTING -i br-lan -j "$DNS6_CHAIN"
+    done
+    if ip6tables -t nat -S "$DNS6_CHAIN" >/dev/null 2>&1; then
+        ip6tables -w 5 -t nat -F "$DNS6_CHAIN"
+        ip6tables -w 5 -t nat -X "$DNS6_CHAIN"
+    fi
+}
+
+remove_relay() {
+    while ip -4 rule del priority 48 to "$relay_ip/32" blackhole 2>/dev/null; do :; done
+    while iptables -w 5 -t nat -C POSTROUTING -j "$NAT_CHAIN" 2>/dev/null; do
+        iptables -w 5 -t nat -D POSTROUTING -j "$NAT_CHAIN"
+    done
+    if iptables -t nat -S "$NAT_CHAIN" >/dev/null 2>&1; then
+        iptables -w 5 -t nat -F "$NAT_CHAIN"
+        iptables -w 5 -t nat -X "$NAT_CHAIN"
+    fi
+}
+
+case "${1:-}" in
+boot)
+    # Native S99 services can replace routes. Wait for their completion marker.
+    n=0
+    while [ "$n" -lt 120 ]; do
+        [ ! -e "$STOPPED" ] && [ ! -e "$DISABLED" ] || exit 0
+        if [ -e /tmp/upinit_finished ] && ge_has_lan br-lan "$lan_ip"; then
+            exec "$0" apply
+        fi
+        n=$((n + 1))
+        sleep 1
+    done
+    logger -t a4-campus-egress 'native initialization/LAN not ready; waiting for a later interface event'
+    exit 1
+    ;;
+status)
+    [ ! -e "$STOPPED" ] && [ ! -e "$DISABLED" ] && echo 'state=enabled' || echo 'state=stopped'
+    cat "$CONFIG"
+    ip -4 rule show | grep -E '^48:|^87:|lookup 10421' || true
+    ip -4 route show table 10421
+    ip6tables -S FORWARD | grep "$CHAIN" || true
+    ip6tables -S "$CHAIN" 2>/dev/null || true
+    iptables -t nat -S POSTROUTING | grep "$NAT_CHAIN" || true
+    iptables -t nat -S "$NAT_CHAIN" 2>/dev/null || true
+    ip6tables -t nat -S "$DNS6_CHAIN" 2>/dev/null || true
+    cat /var/run/a4-campus-egress.last-success 2>/dev/null || true
+    exit 0
+    ;;
+apply|remove) ;;
+*) echo 'Usage: a4-campus-egress apply|boot|remove|status' >&2; exit 2 ;;
+esac
+
+exec 9>/var/lock/a4-campus-egress.lock
+flock -w 10 9
+if [ "$1" = remove ]; then
+    remove_dns6
+    remove_relay
+    while ip -4 rule del priority 87 from "$next_hop/32" goto 100 2>/dev/null; do :; done
+    while ip -4 rule del priority 89 from "$lan_cidr" lookup 10421 2>/dev/null; do :; done
+    ip -4 route flush table 10421
+    while ip6tables -w 5 -C FORWARD -i br-lan -j "$CHAIN" 2>/dev/null; do
+        ip6tables -w 5 -D FORWARD -i br-lan -j "$CHAIN"
+    done
+    if ip6tables -S "$CHAIN" >/dev/null 2>&1; then
+        ip6tables -w 5 -F "$CHAIN"
+        ip6tables -w 5 -X "$CHAIN"
+    fi
+    rm -f /var/run/a4-campus-egress.last-success
+    exit 0
+fi
+[ ! -e "$STOPPED" ] && [ ! -e "$DISABLED" ] || exit 0
+ge_has_lan br-lan "$lan_ip" || ge_fail 'unexpected LAN address'
+
+# The deployment tool additionally validates canonical prefixes with ipaddress.
+jq -e --arg relay "$relay_ip" '
+  .version == 1 and (.sites | type == "array") and
+  (.relay_source == null or .relay_source == $relay) and
+  ((.dns6_upstreams // []) | type == "array") and
+  all((.dns6_upstreams // [])[]; type == "string") and
+  all(.sites[];
+    (.id | type == "string") and (.name | type == "string") and
+    (.enabled | type == "boolean") and .exit == "北京本部" and
+    (.ipv4 | type == "array") and (.ipv6_fallback | type == "array") and
+    all(.ipv4[]; type == "string" and . != "0.0.0.0/0") and
+    all(.ipv6_fallback[]; type == "string" and . != "::/0")
+  )' "$CONFIG" >/dev/null
+
+tmp=$(mktemp -d /tmp/a4-campus-egress.XXXXXX)
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+jq -r '[.sites[] | select(.enabled) | .ipv4[]] | unique[]' "$CONFIG" >"$tmp/v4"
+jq -r '[.sites[] | select(.enabled) | .ipv6_fallback[]] | unique[]' "$CONFIG" >"$tmp/v6"
+jq -r '.dns6_upstreams // [] | unique[]' "$CONFIG" >"$tmp/dns6"
+while IFS= read -r prefix; do
+    ge_value cidr4 "$prefix" || ge_fail "invalid IPv4 target"
+done <"$tmp/v4"
+while IFS= read -r prefix; do
+    ge_value cidr6 "$prefix" || ge_fail 'invalid IPv6 target'
+done <"$tmp/v6"
+if [ -s "$tmp/dns6" ]; then
+    {
+        echo '*nat'
+        echo ":$DNS6_CHAIN - [0:0]"
+        echo "-F $DNS6_CHAIN"
+        while IFS= read -r address; do
+            ge_value ip6 "$address" || ge_fail 'invalid IPv6 DNS upstream'
+            echo "-A $DNS6_CHAIN -d $address/128 -p udp --dport 53 -j REDIRECT --to-ports 53"
+        done <"$tmp/dns6"
+        echo COMMIT
+    } >"$tmp/dns6.restore"
+    ip6tables-restore --test --noflush -w 5 <"$tmp/dns6.restore"
+fi
+{
+    echo '*filter'
+    echo ":$CHAIN - [0:0]"
+    echo "-F $CHAIN"
+    while IFS= read -r prefix; do
+        echo "-A $CHAIN -d $prefix -j REJECT --reject-with icmp6-adm-prohibited"
+    done <"$tmp/v6"
+    echo COMMIT
+} >"$tmp/v6.restore"
+ip6tables-restore --test --noflush -w 5 <"$tmp/v6.restore"
+relay=$(jq -r '.relay_source // empty' "$CONFIG")
+if [ -n "$relay" ]; then
+    {
+        echo '*nat'
+        echo ":$NAT_CHAIN - [0:0]"
+        echo "-F $NAT_CHAIN"
+        while IFS= read -r prefix; do
+            echo "-A $NAT_CHAIN -s $lan_cidr -d $prefix -o br-lan -j SNAT --to-source $relay"
+        done <"$tmp/v4"
+        echo COMMIT
+    } >"$tmp/nat.restore"
+    iptables-restore --test --noflush -w 5 <"$tmp/nat.restore"
+fi
+
+while IFS= read -r prefix; do
+    ip -4 route replace table 10421 "$prefix" via "$next_hop" dev br-lan
+done <"$tmp/v4"
+ip -4 route show table 10421 | awk '{print $1}' >"$tmp/old-v4"
+while IFS= read -r prefix; do
+    case "$prefix" in */*) ;; *) prefix="$prefix/32" ;; esac
+    if ! grep -Fxq "$prefix" "$tmp/v4"; then
+        ip -4 route del table 10421 "$prefix"
+    fi
+done <"$tmp/old-v4"
+if ! ip -4 rule show | awk -v source="$lan_cidr" '$1=="89:" && $2=="from" && $3==source && $4=="lookup" && $5==10421 && NF==5 {ok=1} END{exit !ok}'; then
+    ip -4 rule add priority 89 from "$lan_cidr" lookup 10421
+fi
+# The tunnel carrier must retain its native WAN path even if a future target
+# shares an IP with a Pugongying control or relay server.
+if ! ip -4 rule show | awk -v source="$next_hop" '$1=="87:" && $2=="from" && ($3==source || $3==source"/32") && $4=="goto" && $5==100 && NF==5 {ok=1} END{exit !ok}'; then
+    ip -4 rule add priority 87 from "$next_hop/32" goto 100
+fi
+if [ -n "$relay" ]; then
+    # Valid replies have already been de-SNATed in PREROUTING. A packet still
+    # addressed to this reserved virtual source has no usable mapping; never
+    # send it back to Pugongying's LAN route and form a return loop.
+    if ! ip -4 rule show | awk -v source="$relay_ip" '$1=="48:" && $2=="from" && $3=="all" && $4=="to" && ($5==source || $5==source"/32") && $6=="blackhole" && NF==6 {ok=1} END{exit !ok}'; then
+        ip -4 rule add priority 48 to "$relay_ip/32" blackhole
+    fi
+    iptables-restore --noflush -w 5 <"$tmp/nat.restore"
+    if ! iptables -w 5 -t nat -C POSTROUTING -j "$NAT_CHAIN" 2>/dev/null; then
+        iptables -w 5 -t nat -I POSTROUTING 1 -j "$NAT_CHAIN"
+    fi
+else
+    remove_relay
+fi
+ip6tables-restore --noflush -w 5 <"$tmp/v6.restore"
+if ! ip6tables -w 5 -C FORWARD -i br-lan -j "$CHAIN" 2>/dev/null; then
+    ip6tables -w 5 -I FORWARD 1 -i br-lan -j "$CHAIN"
+fi
+if [ -s "$tmp/dns6" ]; then
+    ip6tables-restore --noflush -w 5 <"$tmp/dns6.restore"
+    if ! ip6tables -w 5 -t nat -C PREROUTING -i br-lan -j "$DNS6_CHAIN" 2>/dev/null; then
+        ip6tables -w 5 -t nat -I PREROUTING 1 -i br-lan -j "$DNS6_CHAIN"
+    fi
+else
+    remove_dns6
+fi
+{
+    date '+last_success=%Y-%m-%dT%H:%M:%S%z'
+    sha256sum "$CONFIG"
+} >/var/run/a4-campus-egress.last-success
+logger -t a4-campus-egress 'target routes, source relay, and IPv6 fallback restored'

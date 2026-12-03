@@ -1,0 +1,7 @@
+{
+  "host": "gateway.example.net",
+  "port": 22,
+  "user": "example_admin",
+  "identity": "/path/to/private/identity",
+  "known_hosts": "/path/to/private/known_hosts"
+}

@@ -1,0 +1,8 @@
+device=example-nas
+iface=ovs_eth0
+next=fe80::1
+source=2001:db8:1234:1::10
+mac=02:00:00:00:00:10
+alternate_mac=02:00:00:00:00:11
+physical_iface=eth0
+echo_ip=2001:db8:1234:4::80

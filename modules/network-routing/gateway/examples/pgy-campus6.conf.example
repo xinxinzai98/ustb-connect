@@ -1,0 +1,7 @@
+marker=example-router
+campus_prefix=2001:db8:1234:1::/64
+role=A4
+remote_lan=198.51.100.1
+mesh_prefix=203.0.113.0/24
+ula=fd00:1234:1:2::
+key=12345

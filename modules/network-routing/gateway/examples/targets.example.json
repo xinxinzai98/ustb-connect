@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "relay_source": null,
+  "campus_dns": false,
+  "dns6_upstreams": [],
+  "sites": [
+    {
+      "id": "example-resource",
+      "name": "Synthetic route fixture",
+      "enabled": false,
+      "exit": "北京本部",
+      "ipv4": ["198.51.100.80/32"],
+      "ipv6_fallback": ["2001:db8:1234:4::80/128"]
+    }
+  ]
+}

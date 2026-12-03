@@ -1,0 +1,14 @@
+[Unit]
+Description=B8 selected IPv6 destinations through Beijing campus
+Wants=network-online.target
+After=network-online.target NetworkManager.service docker.service netfilter-persistent.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/b8-campus6 run
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

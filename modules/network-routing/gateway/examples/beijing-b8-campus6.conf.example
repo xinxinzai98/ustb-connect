@@ -1,0 +1,10 @@
+marker=example-router
+campus_prefix=2001:db8:1234:1::/64
+prefix=2001:db8:1234:3::/64
+targets=2001:db8:1234:4::80/128 2001:db8:1234:4::81/128
+host=fd00:1234:1:1::1
+peer=fd00:1234:1:1::2
+tunnel_prefix=fd00:1234:1:1::
+local4=198.51.100.1
+lan_ip=198.51.100.1/24
+remote4=203.0.113.2
