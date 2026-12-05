@@ -6,6 +6,8 @@ const zlib=require('node:zlib');
 const net=require('node:net');
 const platform=require('./platform.cjs');
 const P=require('./protocol.cjs');
+const {discoverMv6}=require('./native-mv6.cjs');
+const campusOrigin=`http://${P.PORTAL_HOST}`;
 
 function decode(bytes,headers={}) {
   const encoding=String(headers['content-encoding']||'').toLowerCase();
@@ -58,7 +60,7 @@ class CampusTransport {
   context(policy,signal){return platform.context(policy,signal);}
   connectWifi(info,policy,signal,configuration){return platform.connectWifi(info,policy,signal,configuration);}
   async auth(info,signal) {
-    try{const r=await request(`${P.PORTAL}/drcom/chkstatus?callback=dr1002&jsVersion=4.1&v=${Date.now()}`,{localAddress:info.source4,signal});return r.status===200?P.authState(r.text):P.authState('');}
+    try{const r=await request(`${campusOrigin}/drcom/chkstatus?callback=dr1002&jsVersion=4.1&v=${Date.now()}`,{localAddress:info.source4,signal});return r.status===200?P.authState(r.text):P.authState('');}
     catch(error){if(signal?.aborted)throw error;return P.authState('');}
   }
   async probe(info,family,signal,diagnostic=false) {
@@ -90,13 +92,36 @@ class CampusTransport {
   probePublic(info,signal){return this.probe(info,4,signal,true);}
   probeResource(info,signal){return probeResource(info,signal);}
   probe4(info,signal){return this.probe(info,4,signal);}
-  probe6(info,signal){return this.probe(info,6,signal);}
+  async probe6(info,signal){
+    if(!info.source6)return {state:'noAddress'};
+    try{
+      const r=await request('https://api6.ipify.org/',{family:6,localAddress:info.source6,signal});
+      const normalize=value=>net.isIP(value)===6?new URL(`http://[${value}]/`).hostname:'';
+      const source=normalize(info.source6);
+      return {state:r.status===200&&r.certificateValid&&source===normalize(r.localIP)&&source===normalize(r.text.trim())?'online':'unavailable'};
+    }catch(error){
+      if(signal?.aborted)throw error;
+      return {state:/CERT|TLS|SSL/.test(error.code||'')?'tlsError':'unavailable'};
+    }
+  }
+  discoverMv6(info,signal){return discoverMv6(info,signal,{read:request,lookup:async(host,family)=>{
+    const resolver=new dns.Resolver({timeout:2500,tries:1});
+    const cancel=()=>resolver.cancel();
+    signal?.throwIfAborted();
+    signal?.addEventListener('abort',cancel,{once:true});
+    try{return family===6?(await resolver.resolve6(host)).filter(P.global6):await resolver.resolve4(host);}
+    catch{return [];}finally{signal?.removeEventListener('abort',cancel);}
+  }});}
+  async submitMv6(link,info,signal){
+    const response=await request(link.url,{family:4,localAddress:info.source4,address:link.address,signal});
+    if(response.localIP!==info.source4||response.remoteIP!==link.address||response.status>=400)throw new Error('Mv6NotConfirmed');
+  }
   async login(info,item,signal) {
-    const r=await request(`${P.PORTAL}/drcom/login`,{method:'POST',body:P.loginForm(item,info.source6||''),localAddress:info.source4,signal,timeout:8000});
+    const r=await request(`${campusOrigin}/drcom/login`,{method:'POST',body:P.loginForm(item),localAddress:info.source4,signal,timeout:8000});
     const result=P.loginReply(r.text);
     if(result.errorCode&&!result.errorCode.includes(item.username)&&!result.errorCode.includes(item.password)){
       try{
-        const extra=await request(`${P.EPORTAL}/err_code/loadErrorPrompt?callback=dr1005&error_code=${encodeURIComponent(result.errorCode)}&jsVersion=4.1&v=${Date.now()}`,{localAddress:info.source4,signal});
+        const extra=await request(`${campusOrigin}:801/eportal/portal/err_code/loadErrorPrompt?callback=dr1005&error_code=${encodeURIComponent(result.errorCode)}&jsVersion=4.1&v=${Date.now()}`,{localAddress:info.source4,signal});
         const value=P.jsonp(extra.text);
         if(['1','ok'].includes(String(value?.result)))result.kind=P.failureClass(String(value.error_prompt_zh||value.error_prompt_en||'').slice(0,512));
       }catch(error){if(signal?.aborted)throw error;}
@@ -107,9 +132,9 @@ class CampusTransport {
   async stats(info,username,signal) {
     const fresh=await this.auth(info,signal);
     if(fresh.state!=='online'||fresh.uid.toLowerCase()!==username.toLowerCase())return P.statistics('','',username);
-    const page=await request(`${P.PORTAL}/`,{localAddress:info.source4,signal});
+    const page=await request(`${campusOrigin}/`,{localAddress:info.source4,signal});
     let flow={text:''};
-    try{flow=await request(`${P.EPORTAL}/visitor/loadUserFlow?callback=dr1006&account=${encodeURIComponent(username)}&jsVersion=4.1&v=${Date.now()}`,{localAddress:info.source4,signal});}
+    try{flow=await request(`${campusOrigin}:801/eportal/portal/visitor/loadUserFlow?callback=dr1006&account=${encodeURIComponent(username)}&jsVersion=4.1&v=${Date.now()}`,{localAddress:info.source4,signal});}
     catch(error){if(signal?.aborted)throw error;}
     return P.statistics(page.text,flow.text,username);
   }

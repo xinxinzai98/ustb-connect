@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
 const dgram = require('node:dgram');
-const { global6 } = require('./protocol.cjs');
+const { global6,PORTAL_HOST } = require('./protocol.cjs');
 
 function run(file,args,{input='',signal,timeout=10000,rawOutput=false}={}) {
   return new Promise((resolve,reject)=>{
@@ -38,8 +38,10 @@ async function windowsContext(policy,signal) {
 $all=@(Get-NetAdapter -ErrorAction Stop)
 $wireless=@($all|Where-Object {$_.HardwareInterface -and ($_.InterfaceDescription -match 'Wireless|Wi-?Fi|802\.11' -or $_.Name -match '^WLAN$|Wi-?Fi')})
 $name=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${requested}'))
-$s4=@(Find-NetRoute -RemoteIPAddress '202.204.48.66' -ErrorAction SilentlyContinue)|Where-Object {$_.PSObject.Properties.Name -contains 'IPAddress'}|Select-Object -First 1
-$s6=@(Find-NetRoute -RemoteIPAddress '2400:3200::1' -ErrorAction SilentlyContinue)|Where-Object {$_.PSObject.Properties.Name -contains 'IPAddress'}|Select-Object -First 1
+$portal=Resolve-DnsName -Name '${PORTAL_HOST}' -Type A -DnsOnly -ErrorAction SilentlyContinue | Where-Object {$_.Type -eq 'A'} | Select-Object -First 1
+$s4=if($portal.IPAddress){@(Find-NetRoute -RemoteIPAddress $portal.IPAddress -ErrorAction SilentlyContinue)|Where-Object {$_.PSObject.Properties.Name -contains 'IPAddress'}|Select-Object -First 1}
+$echo=Resolve-DnsName -Name 'api6.ipify.org' -Type AAAA -DnsOnly -ErrorAction SilentlyContinue | Where-Object {$_.Type -eq 'AAAA'} | Select-Object -First 1
+$s6=if($echo.IPAddress){@(Find-NetRoute -RemoteIPAddress $echo.IPAddress -ErrorAction SilentlyContinue)|Where-Object {$_.PSObject.Properties.Name -contains 'IPAddress'}|Select-Object -First 1}
 if($name -eq 'auto'){
  $a=$wireless|Where-Object {$_.ifIndex -eq $s4.InterfaceIndex -and [string]$_.Status -eq 'Up'}|Select-Object -First 1
  if(!$a){$a=$wireless|Sort-Object @{Expression={if([string]$_.Status -eq 'Up'){0}else{1}}}|Select-Object -First 1}
@@ -48,7 +50,7 @@ if(!$a){throw 'NoWirelessAdapter'}
 $v4=Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue|Where-Object {$_.AddressState -eq 'Preferred' -and $_.IPAddress -notlike '169.254.*'}|Select-Object -First 1
 $v6=Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue|Where-Object {$_.AddressState -eq 'Preferred' -and !$_.SkipAsSource -and $_.IPAddress -eq $s6.IPAddress}|Select-Object -First 1
 $old=Get-ScheduledTask -TaskName 'BKQL-Reconnect-Boot' -ErrorAction SilentlyContinue
-[ordered]@{link=([string]$a.Status -eq 'Up');guid=[string]$a.InterfaceGuid;rawWlan=(netsh wlan show interfaces|Out-String);interface=$a.Name;source4=$(if($s4.InterfaceIndex -eq $a.ifIndex){[string]$s4.IPAddress}else{[string]$v4.IPAddress});source6=$(if($s6.InterfaceIndex -eq $a.ifIndex){[string]$v6.IPAddress}else{''});routeOk=($s4.InterfaceIndex -eq $a.ifIndex);legacyRunning=([string]$old.State -in @('Running','Queued'));interfaces=@($wireless|Select-Object Name,InterfaceDescription)}|ConvertTo-Json -Depth 4 -Compress`;
+[ordered]@{link=([string]$a.Status -eq 'Up');guid=[string]$a.InterfaceGuid;rawWlan=(netsh wlan show interfaces|Out-String);interface=$a.Name;source4=$(if($s4.InterfaceIndex -eq $a.ifIndex){[string]$s4.IPAddress}else{[string]$v4.IPAddress});source6=$(if($s6.InterfaceIndex -eq $a.ifIndex){[string]$v6.IPAddress}else{''});hasGlobal6=(@(Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue | Where-Object {$_.AddressState -eq 'Preferred' -and $_.IPAddress -match '^[23][0-9a-f]{3}:'}).Count -gt 0);routeOk=($s4.InterfaceIndex -eq $a.ifIndex);legacyRunning=([string]$old.State -in @('Running','Queued'));interfaces=@($wireless|Select-Object Name,InterfaceDescription)}|ConvertTo-Json -Depth 4 -Compress`;
   const {rawWlan,guid,...context}=JSON.parse(await ps(script,{signal}));Object.assign(context,parseWindowsWifi(rawWlan,guid));
   if(!global6(context.source6))context.source6='';if(/^169\.254\./.test(context.source4))context.source4='';return context;
 }
@@ -77,17 +79,27 @@ async function macContext(policy,signal) {
   try{ssid=parseMacSSID(await run('/usr/sbin/networksetup',['-getairportnetwork',device],{signal,rawOutput:true}));}catch{}
   if(!ssid){try{ssid=parseMacSSID(await run('/usr/sbin/ipconfig',['getsummary',device],{signal,rawOutput:true}));}catch{}}
   let media='';try{media=await run('/sbin/ifconfig',[device],{signal});}catch{}
-  let route='';try{route=await run('/sbin/route',['-n','get','202.204.48.66'],{signal});}catch{}
-  let route6='';try{route6=await run('/sbin/route',['-n','get','-inet6','2400:3200::1'],{signal});}catch{}
+  let portal='',route='';
+  try{
+    const records=await run('/usr/bin/dscacheutil',['-q','host','-a','name',PORTAL_HOST],{signal,timeout:2500});
+    portal=records.match(/^ip_address:\s*(\d+\.\d+\.\d+\.\d+)$/m)?.[1]||'';
+    if(portal)route=await run('/sbin/route',['-n','get',portal],{signal});
+  }catch{}
+  let echo='',route6='';
+  try{
+    const records=await run('/usr/bin/dscacheutil',['-q','host','-a','name','api6.ipify.org'],{signal,timeout:2500});
+    echo=records.split('\n').map(line=>line.match(/^ipv6_address:\s*([a-f0-9:]+)$/i)?.[1]).find(value=>value&&global6(value))||'';
+    if(echo)route6=await run('/sbin/route',['-n','get','-inet6',echo],{signal});
+  }catch{}
   const r4=route.match(/interface:\s*(\S+)/)?.[1]||'';
   const r6=route6.match(/interface:\s*(\S+)/)?.[1]||'';
-  const s4=r4===device?await selectedSource('202.204.48.66',4,signal):'';
-  const s6=r6===device?await selectedSource('2400:3200::1',6,signal):'';
+  const s4=r4===device?await selectedSource(portal,4,signal):'';
+  const s6=r6===device?await selectedSource(echo,6,signal):'';
   const local=os.networkInterfaces()[device]||[];
   const candidate4=local.some(x=>x.address===s4)?s4:sourceFor(device,'IPv4');
   const source4=/^169\.254\./.test(candidate4)?'':candidate4;
   const source6=global6(s6)&&local.some(x=>x.address===s6)?s6:'';
-  return {interface:device,ssid,source4,source6,
+  return {interface:device,ssid,source4,source6,hasGlobal6:local.some(x=>global6(x.address)),
     routeOk:r4===device,link:media?/\bstatus:\s*active\b/i.test(media):Boolean(ssid),legacyRunning:false,
     interfaces:Object.keys(os.networkInterfaces()).map(Name=>({Name,InterfaceDescription:Name===device?'Wi-Fi':Name}))};
 }

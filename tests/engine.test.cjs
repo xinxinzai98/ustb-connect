@@ -49,14 +49,13 @@ for(const scene of ['dns','rateLimited','deviceLimit'])test(`${scene}: no accoun
   assert.equal(engine.state.activeId,scene==='dns'?engine.accounts[0].id:null);
   assert.equal(transport.loginCalls,scene==='dns'?0:1);
 });
-test('IPv6-only recovery is opt-in and requires confirmed campus interception',async t=>{
+test('an online IPv4 session never falls back to password login for IPv6',async t=>{
   const f=fixture('ipv6Intercepted');t.after(()=>f.engine.dispose());f.engine.state.running=true;
   await failingRounds(f.engine,4);assert.equal(f.transport.loginCalls,0);assert.equal(f.engine.state.status,'degraded');
-  await f.engine.configure({ipv6Recovery:true});await failingRounds(f.engine);assert.equal(f.transport.loginCalls,1);
-  assert.equal(f.engine.state.ipv6,'online');
+  await f.engine.configure({nativeMv6:true});await failingRounds(f.engine);assert.equal(f.transport.loginCalls,0);
 });
 test('unconfirmed IPv6 and TLS failures never trigger automatic credentials',async t=>{
-  const {engine,transport}=fixture();t.after(()=>engine.dispose());engine.state.running=true;engine.policy.ipv6Recovery=true;
+  const {engine,transport}=fixture();t.after(()=>engine.dispose());engine.state.running=true;engine.policy.nativeMv6=true;
   transport.probe6=async()=>({state:'intercepted',confirmed:false});await failingRounds(engine);
   transport.probe4=async()=>({state:'tlsError'});await failingRounds(engine);
   assert.equal(transport.loginCalls,0);

@@ -1,5 +1,6 @@
 'use strict';
 const {createHash,randomUUID}=require('node:crypto');
+const {isIP}=require('node:net');
 const os=require('node:os');
 
 const session=randomUUID();
@@ -10,10 +11,10 @@ function diagnosticContext(interfaces=os.networkInterfaces()){
 }
 function report(backend,now=Date.now){
   return {backend:{state:backend,checkedAt:now()},public:{state:'notChecked'},resource:{state:'notChecked'},
-    legacy:{state:'notChecked'}};
+    legacy:{state:'notChecked'},network:{state:'notChecked'}};
 }
 function routeKey(info){
-  return JSON.stringify([info.interface,info.ssid,info.link,info.routeOk,info.source4]);
+  return JSON.stringify([info.interface,info.ssid,info.link,info.routeOk,info.source4,info.source6]);
 }
 function observation(value,source,now){
   const allowed=['online','dns','tlsError','timeout','intercepted','unavailable','httpDenied','httpError','redirect','noAddress','notChecked'];
@@ -22,9 +23,31 @@ function observation(value,source,now){
     ...(Number.isInteger(value.httpStatus)&&value.httpStatus>=100&&value.httpStatus<=599?{httpStatus:value.httpStatus}:{}),
   };
 }
+function networkFinding(context,portal,native){
+  if(portal.state!=='online')return 'notChecked';
+  const shared=/^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(context.source4)&&
+    isIP(portal.ipv4)===4&&portal.ipv4!==context.source4;
+  if(native.state==='online')return shared?'sharedOnline':'campusOnline';
+  if(shared&&!context.source6&&context.hasGlobal6===false)return 'sharedNoIpv6';
+  return 'ipv6Unconfirmed';
+}
+async function proxyFinding({resolveProxy,fetch,now=Date.now}){
+  const url='https://api6.ipify.org/';
+  const observation=state=>({state,checkedAt:now(),source:'桌面 · 系统代理路径',family:6});
+  let route;
+  try{route=await resolveProxy(url);}catch{return observation('proxyUnknown');}
+  if(!route||route==='DIRECT')return {state:'notChecked'};
+  if(route.split(';').some(item=>item.trim()==='DIRECT'))return observation('proxyUnknown');
+  try{
+    const response=await fetch(url,{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(5000)});
+    const address=response.ok?(await response.text()).trim():'';
+    return observation(isIP(address)===6?'proxyOnline':'proxyFailed');
+  }catch{return observation('proxyFailed');}
+}
+
 async function measureConnection({transport,policy,legacy,now=Date.now,contextId=diagnosticContext,signal}){
   const context=contextId();
-  const result={context,public:{state:'notChecked'},resource:{state:'notChecked'},legacy:{state:'notChecked'}};
+  const result={context,public:{state:'notChecked'},resource:{state:'notChecked'},legacy:{state:'notChecked'},network:{state:'notChecked'}};
   const task=Promise.resolve().then(()=>legacy(signal)).catch(()=> 'unknown').then(state=>{
     result.legacy={state:['conflict','inactive','absent','unsupported'].includes(state)?state:'unknown',checkedAt:now(),
       source:'Windows 计划任务'};
@@ -37,9 +60,15 @@ async function measureConnection({transport,policy,legacy,now=Date.now,contextId
         try{value=await transport[method](start,signal);}catch{value={state:'unavailable'};}
         result[key]=observation(value,source,now);
       };
+      const network=async()=>{
+        if(!transport.auth||!transport.probe6)return;
+        const [portal,native]=await Promise.all([transport.auth(start,signal),transport.probe6(start,signal)]);
+        result.network={state:networkFinding(start,portal,native),checkedAt:now(),source:'后台 · 校园会话与直连 IPv6'};
+      };
       await Promise.all([
         sample('public','probePublic','后台 · 公网 HTTPS 探针'),
         sample('resource','probeResource','后台 · ACS HTTPS 探针'),
+        network().catch(()=>{}),
       ]);
       const end=await transport.context(policy,signal);
       if(routeKey(start)!==routeKey(end))throw new Error('ContextChanged');
@@ -47,13 +76,14 @@ async function measureConnection({transport,policy,legacy,now=Date.now,contextId
   }catch{
     result.public={state:'notChecked'};
     result.resource={state:'notChecked'};
+    result.network={state:'notChecked'};
   }
   await task;
   if(signal?.aborted||context!==contextId())return {...report('changed',now),context:null};
   return result;
 }
 
-async function desktopDiagnosis({preview,call,version,now=Date.now}){
+async function desktopDiagnosis({preview,call,version,now=Date.now,proxy}){
   if(preview){
     const result=report('simulated',now);
     result.public=observation({state:'online',httpStatus:200},'隔离预览 · 模拟公网',now);
@@ -67,6 +97,7 @@ async function desktopDiagnosis({preview,call,version,now=Date.now}){
   const result=report('connected',now);
   try{
     const measures=await call('connectionDiagnostics',{},undefined,{timeout:35000});
+    if(proxy&&['campusOnline','sharedOnline'].includes(measures?.network?.state))measures.proxy=await proxy();
     const current=await call('status',{},undefined,{timeout:2500});
     if(current?.version!==version||current?.mode!=='system')return report('incompatible',now);
     if(measures?.context!==status.diagnosticContext||current.diagnosticContext!==measures.context)return report('changed',now);
@@ -80,4 +111,4 @@ async function desktopDiagnosis({preview,call,version,now=Date.now}){
     }catch{return report('unavailable',now);}
   }
 }
-module.exports={diagnosticContext,measureConnection,desktopDiagnosis};
+module.exports={diagnosticContext,measureConnection,desktopDiagnosis,networkFinding,proxyFinding};

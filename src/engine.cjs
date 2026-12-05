@@ -1,4 +1,5 @@
 'use strict';
+const {maintainMv6}=require('./native-mv6.cjs');
 const { EventEmitter } = require('node:events');
 const { settings, account, wifi, publicWifi, publicAccount, publicRuntime, STATUSES, redact, masked } = require('./model.cjs');
 
@@ -19,6 +20,7 @@ class Engine extends EventEmitter {
       signal?.addEventListener('abort',cancel,{once:true});
     }));
     const old = data.runtime || {};
+    this.mv6Attempt=old.nativeMv6||null;
     this.state = { status:'paused', running:false, activeId:old.activeId || null,
       lastSuccessId:old.lastSuccessId || null, lastLoginAt:old.lastLoginAt || 0,
       lastWifiAt:old.lastWifiAt || 0, blocked:old.blocked || {}, globalBlockedUntil:old.globalBlockedUntil || 0,
@@ -38,7 +40,7 @@ class Engine extends EventEmitter {
     this.logs.push(record); if(this.logs.length>200)this.logs.shift();
     this.emit('log',record);this.changed();
   }
-  async save(){await this.persist({settings:this.policy,accounts:this.accounts,wifi:this.wifi,runtime:publicRuntime(this.state)});}
+  async save(){await this.persist({settings:this.policy,accounts:this.accounts,wifi:this.wifi,runtime:{...publicRuntime(this.state),nativeMv6:this.mv6Attempt}});}
   clearObservation(){this.state.activeId=null;this.state.campus='unknown';this.state.ipv4='unknown';this.state.ipv6='unknown';this.state.lastResult=null;}
   acceptStatistics(id,value){
     if(value.state==='accountMismatch'){
@@ -165,6 +167,9 @@ class Engine extends EventEmitter {
       if(context.ssid!==this.policy.ssid){this.clearObservation();this.state.status='wrongNetwork';this.state.failures=0;return this.snapshot();}
       if(!context.routeOk||!context.source4){this.clearObservation();this.state.status='routeMismatch';this.state.failures=0;return this.snapshot();}
       if(this.transport.simulated)this.transport.owner=this.accounts.find(a=>a.id===this.state.lastSuccessId)?.username||this.accounts[0]?.username||'demo_student_a';
+      const initial6=this.policy.nativeMv6&&context.source6&&this.transport.discoverMv6?
+        await this.transport.probe6(context,signal):null;
+      current();
       const auth=await this.transport.auth(context,signal);current();this.state.campus=auth.state;
       const match=this.accounts.find(a=>a.username.toLowerCase()===String(auth.uid).toLowerCase());
       this.state.activeId=auth.state==='online'&&match?match.id:null;
@@ -173,7 +178,7 @@ class Engine extends EventEmitter {
       // cannot improve that decision and must not delay the next confirmation.
       const [v4,v6]=auth.state==='offline'?[{state:'notChecked'},{state:'notChecked'}]:await Promise.all([
         this.transport.probe4(context,signal),
-        context.source6?this.transport.probe6(context,signal):Promise.resolve({state:'noAddress'})
+        initial6||(context.source6?this.transport.probe6(context,signal):Promise.resolve({state:'noAddress'}))
       ]);current();
       this.state.ipv4=v4.state;this.state.ipv6=v6.state;
       this.state.lastResult={auth:auth.state,ipv4:v4,ipv6:v6};
@@ -182,13 +187,24 @@ class Engine extends EventEmitter {
           if(!this.acceptStatistics(match.id,stats))return this.snapshot();}
         catch(error){current();if(!this.state.stats[match.id])this.state.stats[match.id]={balance:null,ipv4MB:null,ipv6MB:null,state:'unavailable',updatedAt:null,period:'校方未提供统计周期'};}
       }
-      const healthy=v4.state==='online'&&auth.state==='online';
-      const v6NeedsRepair=this.policy.ipv6Recovery && v6.state==='intercepted' && v6.confirmed===true && Boolean(context.source6);
-      if(healthy&&!manualLogin&&!v6NeedsRepair){this.state.failures=0;this.state.status=v6.state==='online'?'online':'degraded';return this.snapshot();}
-      if(auth.state==='unknown'&&v4.state==='online'&&!manualLogin){this.state.failures=0;this.state.status='authUnknown';return this.snapshot();}
-      if(auth.state==='unknown'&&v4.state!=='intercepted'&&v6.state!=='intercepted'&&!manualLogin){this.state.failures=0;this.state.status='authUnknown';return this.snapshot();}
-      if(['tlsError','toolError'].includes(v4.state)&&auth.state!=='offline'&&!manualLogin){this.state.failures=0;this.state.status=v4.state;return this.snapshot();}
-      if(v4.state==='dns'&&auth.state==='online'&&!manualLogin){this.state.failures=0;this.state.status='dnsError';return this.snapshot();}
+      if(auth.state==='online'){
+        this.state.failures=0;
+        let ipv6=v6;
+        if(!readOnly&&this.state.running&&this.policy.nativeMv6&&['unavailable','intercepted'].includes(v6.state)&&context.source6&&this.transport.discoverMv6){
+          try{
+            ipv6=await maintainMv6({transport:this.transport,context,auth,previous:this.mv6Attempt,policy:this.policy,
+              signal,now:this.now,verify:current,settle:()=>this.sleep(2000,signal),
+              reserve:async value=>{this.mv6Attempt=value;await this.save();}});
+          }catch{current();}
+        }
+        this.state.ipv6=ipv6.state;
+        this.state.lastResult.ipv6=ipv6;
+        this.state.status=v4.state==='dns'?'dnsError':v4.state==='online'&&ipv6.state==='online'?'online':'degraded';
+        return this.snapshot();
+      }
+      if(auth.state!=='offline'){
+        this.state.failures=0;this.state.status='authUnknown';return this.snapshot();
+      }
       if(!readOnly)this.state.failures++;
       if(readOnly || (!this.state.running&&!manualLogin)){this.state.status='confirming';return this.snapshot();}
       if(!manualLogin&&this.state.failures<this.policy.failureThreshold){this.state.status='confirming';return this.snapshot();}
@@ -199,9 +215,16 @@ class Engine extends EventEmitter {
       if(!this.transport.simulated&&(chosen.username.startsWith('demo_')||chosen.password.startsWith('DEMO-ONLY-'))){this.state.status='noEligibleAccount';this.event('warning','demoCredentialBlocked','演示账号不会提交到真实校园网，请先替换为有效账号');return this.snapshot();}
       // Re-read route/SSID immediately before any password submission.
       const fresh=await this.transport.context(this.policy,signal);current();
-      if(!fresh.link||fresh.ssid!==this.policy.ssid||!fresh.routeOk||fresh.source4!==context.source4||fresh.source6!==context.source6){this.state.status='routeMismatch';this.state.failures=0;return this.snapshot();}
+      if(!fresh.link||fresh.legacyRunning&&!this.transport.simulated||fresh.ssid!==this.policy.ssid||!fresh.routeOk||fresh.source4!==context.source4||fresh.source6!==context.source6){this.state.status='routeMismatch';this.state.failures=0;return this.snapshot();}
+      if(!this.transport.simulated){
+        const confirmation=await this.transport.auth(fresh,signal);current();
+        if(confirmation.state!=='offline'){
+          this.state.campus=confirmation.state;this.state.failures=0;
+          this.state.status=confirmation.state==='online'?'degraded':'authUnknown';return this.snapshot();
+        }
+      }
       this.state.loginAccountId=chosen.id;this.state.lastLoginAt=this.now();this.state.status='loggingIn';
-      await this.save();current();this.event('info','loginAttempt','正在向校园认证提交一次登录',{account:masked(chosen.username),ipv6Included:Boolean(fresh.source6)});
+      await this.save();current();this.event('info','loginAttempt','正在向校园认证提交一次登录',{account:masked(chosen.username)});
       const result=await this.transport.login(fresh,chosen,signal);current();this.state.status='verifying';this.changed();
       for(const delay of [2,3,5]){
         await this.sleep(delay*1000/(this.transport.timeScale||1),signal);current();

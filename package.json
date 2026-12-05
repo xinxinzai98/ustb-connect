@@ -1,6 +1,6 @@
 {
   "name": "bkql-campus-connect",
-  "version": "1.1.0-beta.4",
+  "version": "1.1.0-beta.5",
   "private": true,
   "description": "USTB campus network connection manager",
   "author": "USTB Connect",
@@ -26,7 +26,7 @@
       "nsis": "1.2.1"
     },
     "directories": {
-      "output": "../outputs/USTB-Connect-v1.1.0-beta.4",
+      "output": "../outputs/USTB-Connect-v1.1.0-beta.5",
       "buildResources": "assets"
     },
     "files": [

@@ -2,6 +2,7 @@
 const net = require('node:net');
 // Public AAAA records for api6.ipify.org and login.ustb.edu.cn.
 const PUBLIC_MV6_ENDPOINTS=Object.freeze({echoIpv6:'2607:f2d8:1:3c::4',portalIpv6:'2001:da8:ad:3212::3'});
+const PORTAL_HOST = 'login.ustb.edu.cn';
 const PORTAL = 'http://202.204.48.66';
 const EPORTAL = `${PORTAL}:801/eportal/portal`;
 const CAMPUS_HOSTS = new Set(['202.204.48.66', '202.204.48.82', 'cipp.ustb.edu.cn', 'cippv6.ustb.edu.cn', 'dr.com']);
@@ -89,5 +90,5 @@ function statistics(page, flowText, expectedAccount, at = Date.now()) {
     period:'校方未提供统计周期', source:'北科认证页面 / loadUserFlow', currency:'CNY' };
 }
 
-module.exports = { PUBLIC_MV6_ENDPOINTS, PORTAL, EPORTAL, CAMPUS_HOSTS, jsonp, authState, global6, loginForm, failureClass,
+module.exports = { PUBLIC_MV6_ENDPOINTS, PORTAL_HOST, PORTAL, EPORTAL, CAMPUS_HOSTS, jsonp, authState, global6, loginForm, failureClass,
   loginReply, campusRedirect, literal, statistics };

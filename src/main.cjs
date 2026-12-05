@@ -1,9 +1,9 @@
 'use strict';
-const {app,BrowserWindow,ipcMain,Menu,Tray,nativeImage,dialog,shell,safeStorage,powerMonitor,clipboard}=require('electron');
+const {app,BrowserWindow,ipcMain,Menu,Tray,nativeImage,dialog,shell,safeStorage,powerMonitor,clipboard,net,session}=require('electron');
 const path=require('node:path');const fs=require('node:fs');
 const {Engine,SimulationTransport}=require('./engine.cjs');
 const {DraftStore}=require('./store.cjs');const {dispatch,call,METHODS,stopMonitoring}=require('./control.cjs');
-const {desktopDiagnosis}=require('./connection-diagnostics.cjs');
+const {desktopDiagnosis,proxyFinding}=require('./connection-diagnostics.cjs');
 const installer=require('./installer.cjs');
 const {publicError,STATUSES}=require('./model.cjs');
 const {trayInformation}=require('./tray.cjs');
@@ -97,7 +97,8 @@ async function handle(method,body){
   if(method==='connectionDiagnostics'){
     if(Object.keys(body).length)throw new Error('连接诊断不接受参数');
     if(diagnosis)throw new Error('已有连接诊断正在执行');
-    diagnosis=desktopDiagnosis({preview,call,version:app.getVersion()}).finally(()=>{diagnosis=null;});
+    diagnosis=desktopDiagnosis({preview,call,version:app.getVersion(),
+      proxy:()=>proxyFinding({resolveProxy:url=>session.defaultSession.resolveProxy(url),fetch:net.fetch})}).finally(()=>{diagnosis=null;});
     return diagnosis;
   }
   if(method==='stopAll')return stopAll();

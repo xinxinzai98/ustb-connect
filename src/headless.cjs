@@ -5,7 +5,7 @@ const os=require('node:os');
 const {Engine}=require('./engine.cjs');
 const {CampusTransport}=require('./transport.cjs');
 const {MachineStore,atomic,recentLogs}=require('./store.cjs');
-const {measureConnection}=require('./connection-diagnostics.cjs');
+const {measureConnection,diagnosticContext}=require('./connection-diagnostics.cjs');
 const {machineRoot,legacyTask}=require('./platform.cjs');
 const {serve}=require('./control.cjs');
 const {WindowsMv6}=require('./windows-mv6.cjs');
@@ -37,8 +37,21 @@ async function main(){
   if(data.runtime?.running&&(data.settings?.startOnBoot||sameBoot))await engine.start();
   else engine.changed();
   if(mv6?.policy.enabled){mv6.startTimer();void mv6.cycle().catch(()=>{});}
+  let previousNetwork=diagnosticContext(),lastTick=Date.now(),pendingRefresh=false;
+  const networkWatch=setInterval(()=>{
+    const now=Date.now(),network=diagnosticContext();
+    if(network!==previousNetwork||now-lastTick>20000)pendingRefresh=true;
+    if(!engine.state.running)pendingRefresh=false;
+    if(pendingRefresh&&!engine.busy){
+      pendingRefresh=false;
+      engine.state.failures=0;
+      engine.beginCheck();
+    }
+    previousNetwork=network;lastTick=now;
+  },5000);
+  networkWatch.unref();
   const heartbeat=setInterval(()=>engine.changed(),30000);heartbeat.unref();
-  const exit=async()=>{mv6?.dispose();engine.dispose();await engine.save();server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),2000).unref();};
+  const exit=async()=>{clearInterval(networkWatch);mv6?.dispose();engine.dispose();await engine.save();server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),2000).unref();};
   process.once('SIGTERM',exit);process.once('SIGINT',exit);
 }
 

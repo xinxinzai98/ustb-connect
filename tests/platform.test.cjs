@@ -25,6 +25,7 @@ test('Windows auto selection prefers the connected adapter on the campus route',
   await platform.context({interface:'auto'});
   const fixture=`
 function Get-NetAdapter {[pscustomobject]@{Name='WLAN';ifIndex=1;Status='Disconnected';HardwareInterface=$true;InterfaceDescription='Internal WiFi';InterfaceGuid=[guid]'${one}' };[pscustomobject]@{Name='USB Wi-Fi';ifIndex=2;Status='Up';HardwareInterface=$true;InterfaceDescription='USB WiFi';InterfaceGuid=[guid]'${two}'}}
+function Resolve-DnsName {[pscustomobject]@{IPAddress='192.0.2.20';Type='A'}}
 function Find-NetRoute {param($RemoteIPAddress) [pscustomobject]@{IPAddress=$(if($RemoteIPAddress -match ':'){'2001:db8::10'}else{'192.0.2.10'});InterfaceIndex=2}}
 function Get-NetIPAddress {param($InterfaceIndex,$AddressFamily) [pscustomobject]@{IPAddress=$(if($AddressFamily -eq 'IPv6'){'2001:db8::10'}else{'192.0.2.10'});AddressState='Preferred';SkipAsSource=$false}}
 function Get-ScheduledTask {[pscustomobject]@{State='Ready'}}

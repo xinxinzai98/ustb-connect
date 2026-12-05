@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const DEFAULTS = Object.freeze({
   ssid: '', interface: 'auto', autoWifi: true, checkInterval: 30,
   confirmInterval: 5, failureThreshold: 3, loginCooldown: 300, wifiRetry: 60,
-  statsInterval: 300, ipv6Recovery: false, rotation: 'fallback',
+  statsInterval: 300, nativeMv6: false, rotation: 'fallback',
   startOnBoot: false,
 });
 const ranges = { checkInterval: [15, 300], confirmInterval: [3, 60], failureThreshold: [2, 10],
@@ -13,7 +13,7 @@ const fieldNames={checkInterval:'正常检测间隔',confirmInterval:'异常确�
 const STATUSES = Object.freeze({
   paused: '自动重连已停止', checking: '正在检测网络', online: '网络连接正常',
   wifiUnconfigured:'请先设置并验证无线网络',
-  degraded: 'IPv4 可用，IPv6 未验证通过', confirming: '正在确认连接异常',
+  degraded: '校园会话在线，公网检测未全部通过', confirming: '正在确认连接异常',
   loggingIn: '正在提交校园认证', verifying: '正在确认恢复结果',
   cooldown: '等待下次认证请求', wifiDisconnected: '无线网络未连接',
   connectingWifi: '正在连接已保存的 Wi-Fi', wrongNetwork: '当前不在指定网络',
