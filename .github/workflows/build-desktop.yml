@@ -1,0 +1,88 @@
+name: Build desktop test packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev/unified-project]
+    paths:
+      - .github/workflows/build-desktop.yml
+      - package.json
+      - package-lock.json
+      - 'src/**'
+      - 'renderer/**'
+      - 'service/**'
+      - 'assets/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'examples/**'
+      - '*.md'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/dev/unified-project'
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            runner: macos-latest
+            node-arch: arm64
+          - platform: windows-x64
+            runner: windows-latest
+            node-arch: x64
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          architecture: ${{ matrix.node-arch }}
+          cache: npm
+      - id: metadata
+        name: Read and validate package version
+        run: |
+          node -e 'const fs=require("node:fs");const p=require("./package.json");const l=require("./package-lock.json");if(p.version!==l.version||p.version!==l.packages[""].version||!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(p.version))throw Error("Invalid or mismatched package version");fs.appendFileSync(process.env.GITHUB_OUTPUT,"version="+p.version+"\n")'
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Check JavaScript syntax
+        run: git ls-files -z -- '*.cjs' 'renderer/*.js' 'scripts/*.js' | xargs -0 -n 1 node --check
+      - name: Run unit tests
+        run: npm test
+      - name: Build macOS arm64 DMG and ZIP
+        if: runner.os == 'macOS'
+        run: npm run package -- --mac dmg zip --arm64 -c.directories.output=desktop-dist
+      - name: Verify macOS test packages
+        if: runner.os == 'macOS'
+        env:
+          VERSION: ${{ steps.metadata.outputs.version }}
+        run: |
+          test -s "desktop-dist/USTB-Connect-$VERSION-mac-arm64.dmg"
+          node scripts/verify-macos-release.cjs "desktop-dist/USTB-Connect-$VERSION-mac-arm64.zip"
+      - name: Prepare verified Windows relay components
+        if: runner.os == 'Windows'
+        run: npm run prepare:windows-relay
+      - name: Build Windows x64 NSIS installer
+        if: runner.os == 'Windows'
+        run: npm run package -- --win nsis --x64 -c.directories.output=desktop-dist
+      - name: Upload test packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: USTB-Connect-${{ steps.metadata.outputs.version }}-${{ matrix.platform }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            desktop-dist/USTB-Connect-${{ steps.metadata.outputs.version }}-mac-arm64.dmg
+            desktop-dist/USTB-Connect-${{ steps.metadata.outputs.version }}-mac-arm64.zip
+            desktop-dist/USTB-Connect-${{ steps.metadata.outputs.version }}-win-x64-setup.exe
