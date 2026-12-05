@@ -21,7 +21,9 @@ const assets=[
 ];
 const destination=path.join(__dirname,'..','service','windows-relay');
 const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'ustb-windows-relay-'));
-const curl=process.platform==='win32'?'curl.exe':'curl';
+const windows=process.platform==='win32';
+const curl=windows?'curl.exe':'curl';
+const extractor=windows?path.join(process.env.SystemRoot||'C:\\Windows','System32','tar.exe'):'unzip';
 const upstreamLicense='https://api.github.com/repos/MetaCubeX/mihomo/contents/LICENSE?ref=v1.19.33';
 const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
 
@@ -58,7 +60,7 @@ try{
   const entries={};
   for(const [index,asset] of assets.entries()){
     const localArchive=process.argv[index+2];
-    const archive=localArchive||path.join(scratch,`asset-${index}.zip`);
+    const archive=localArchive?path.resolve(localArchive):path.join(scratch,`asset-${index}.zip`);
     if(localArchive){
       try{verifyArchive(archive,asset);}
       catch(error){throw new Error(`${archive}: ${error.message}`,{cause:error});}
@@ -66,8 +68,8 @@ try{
       downloadArchive(archive,asset);
     }
     for(const [entry,name] of Object.entries(asset.files)){
-      const [program,args]=process.platform==='win32'?['tar.exe',['-xOf',archive,entry]]:['unzip',['-p',archive,entry]];
-      entries[name]=execFileSync(program,args,{maxBuffer:80*1024*1024});
+      const args=windows?['-xOf',path.basename(archive),entry]:['-p',archive,entry];
+      entries[name]=execFileSync(extractor,args,{cwd:path.dirname(archive),maxBuffer:80*1024*1024});
     }
   }
   for(const [name,hash] of Object.entries(HASHES)){
