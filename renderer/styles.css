@@ -16,3 +16,14 @@
 .connection-diagnosis h2{margin:0;font-size:16px}
 .connection-diagnosis .detail-row>div{text-align:right;min-width:0}
 .connection-diagnosis small{display:block;overflow-wrap:anywhere;color:var(--muted)}
+
+.section-tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
+.version-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.update-note{display:grid;gap:6px;margin-top:10px;overflow-wrap:anywhere}
+.update-note[hidden]{display:none}
+.update-note .button{justify-self:start}
+.advanced-options{margin-top:16px;padding:16px}
+.advanced-options summary{cursor:pointer;font-weight:600}
+.advanced-options .page-heading{margin-top:18px}
+.ipv6-primary h2{margin:0 0 6px}
+.ipv6-primary p{margin:0}

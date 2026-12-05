@@ -17,6 +17,7 @@ on:
       - 'examples/**'
       - '*.md'
 
+# Tag builds and Release permissions are documented in DEVELOPMENT.md.
 permissions:
   contents: read
 

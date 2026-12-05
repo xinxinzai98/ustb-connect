@@ -35,7 +35,12 @@ async function proxyFinding({resolveProxy,fetch,now=Date.now}){
   const url='https://api6.ipify.org/';
   const observation=state=>({state,checkedAt:now(),source:'桌面 · 系统代理路径',family:6});
   let route;
-  try{route=await resolveProxy(url);}catch{return observation('proxyUnknown');}
+  let deadline;
+  try{
+    route=await Promise.race([resolveProxy(url),new Promise((_,reject)=>{
+      deadline=setTimeout(()=>reject(new Error('ProxyTimeout')),3000);
+    })]);
+  }catch{return observation('proxyUnknown');}finally{clearTimeout(deadline);}
   if(!route||route==='DIRECT')return {state:'notChecked'};
   if(route.split(';').some(item=>item.trim()==='DIRECT'))return observation('proxyUnknown');
   try{
@@ -111,4 +116,33 @@ async function desktopDiagnosis({preview,call,version,now=Date.now,proxy}){
     }catch{return report('unavailable',now);}
   }
 }
-module.exports={diagnosticContext,measureConnection,desktopDiagnosis,networkFinding,proxyFinding};
+async function localDiagnosis({preview,transport,policy,proxy,now=Date.now,contextId=diagnosticContext}){
+  const context=contextId();
+  if(preview)return {
+    public:observation({state:'online',httpStatus:200},'模拟数据',now),
+    network:{state:'sharedOnline',source:'模拟数据',checkedAt:now()},
+    native:{state:'online',source:'模拟数据',family:6,checkedAt:now()},
+    proxy:{state:'proxyDirect',source:'模拟数据',checkedAt:now()},
+  };
+  const signal=AbortSignal.timeout(24000);
+  const attempt=async (action,fallback)=>{try{return await action();}catch{return fallback;}};
+  const info=await attempt(()=>transport.context(policy,signal),{});
+  const [publicResult,portal,native,proxyResult]=await Promise.all([
+    attempt(()=>transport.probePublic(info,signal),{state:'unavailable'}),
+    attempt(()=>transport.auth(info,signal),{state:'unknown'}),
+    attempt(()=>transport.probe6(info,signal,true),{state:'unavailable'}),
+    attempt(proxy,{state:'proxyUnknown'}),
+  ]);
+  if(signal.aborted||context!==contextId())return {changed:true};
+  const network=networkFinding(info,portal,native);
+  return {
+    context,public:observation(publicResult,'桌面 · 公网探针',now),
+    network:{state:portal.state==='offline'?'campusOffline':network==='notChecked'?'campusUnknown':network,
+      source:'桌面 · 校园会话',checkedAt:now()},
+    native:{...observation(native,'桌面 · 直连探针',now),family:6},
+    proxy:{...proxyResult,state:proxyResult.state==='notChecked'?'proxyDirect':
+      proxyResult.state==='proxyFailed'&&native.state!=='online'?'proxyUnreachable':proxyResult.state},
+  };
+}
+
+module.exports={diagnosticContext,measureConnection,desktopDiagnosis,localDiagnosis,networkFinding,proxyFinding};

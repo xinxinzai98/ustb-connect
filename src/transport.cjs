@@ -65,14 +65,14 @@ class CampusTransport {
   }
   async probe(info,family,signal,diagnostic=false) {
     const source=family===6?info.source6:info.source4;
-    if(!source)return {state:'noAddress'};
+    if(!source&&!diagnostic)return {state:'noAddress'};
     let tlsFailure=false,dnsFailure=false,timeoutFailure=false,interceptions=0;const peers=[];
     for(const host of ['www.baidu.com','www.qq.com']){
       const address=family===6?await resolve6(host):'';
       if(family===6&&!address){dnsFailure=true;continue;}
       try{
         const r=await request(`https://${host}/`,{method:'HEAD',family,localAddress:source,address,signal});
-        const sourceMatches=r.localIP.replace(/^::ffff:/,'')===source;
+        const sourceMatches=diagnostic&&!source||r.localIP.replace(/^::ffff:/,'')===source;
         if(r.certificateValid&&sourceMatches&&r.status>=100&&r.status<=599)return {state:'online',httpStatus:r.status,certificateValid:true,localIP:r.localIP,remoteIP:r.remoteIP};
       }catch(error){
         if(signal?.aborted)throw error;
@@ -92,13 +92,13 @@ class CampusTransport {
   probePublic(info,signal){return this.probe(info,4,signal,true);}
   probeResource(info,signal){return probeResource(info,signal);}
   probe4(info,signal){return this.probe(info,4,signal);}
-  async probe6(info,signal){
-    if(!info.source6)return {state:'noAddress'};
+  async probe6(info,signal,allowDefault=false){
+    if(!info.source6&&!allowDefault)return {state:'noAddress'};
     try{
       const r=await request('https://api6.ipify.org/',{family:6,localAddress:info.source6,signal});
       const normalize=value=>net.isIP(value)===6?new URL(`http://[${value}]/`).hostname:'';
-      const source=normalize(info.source6);
-      return {state:r.status===200&&r.certificateValid&&source===normalize(r.localIP)&&source===normalize(r.text.trim())?'online':'unavailable'};
+      const source=normalize(info.source6||(allowDefault?r.localIP:''));
+      return {state:r.status===200&&r.certificateValid&&source&&source===normalize(r.localIP)&&source===normalize(r.text.trim())?'online':'unavailable'};
     }catch(error){
       if(signal?.aborted)throw error;
       return {state:/CERT|TLS|SSL/.test(error.code||'')?'tlsError':'unavailable'};

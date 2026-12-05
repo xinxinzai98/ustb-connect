@@ -25,11 +25,11 @@ const paths={
 const icon=name=>`<svg viewBox="0 0 24 24" aria-hidden="true">${paths[name]||paths.info}</svg>`;
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $=selector=>document.querySelector(selector);
-const labels={overview:'网络状态',mv6:'IPv6 维护',force6:'强制 IPv6',wifi:'无线网络',accounts:'校园网账号',settings:'重连设置',diagnostics:'运行日志'};
+const labels={overview:'概览',mv6:'IPv6 设置',wifi:'账号与重连',accounts:'账号与重连',settings:'账号与重连',diagnostics:'诊断与日志'};
 const known={online:['已连通','green'],offline:['未登录','orange'],unknown:['待确认',''],notChecked:['未检查',''],noAddress:['未获地址',''],unavailable:['不可达','orange'],intercepted:['认证拦截','orange'],dns:['解析异常','orange'],tlsError:['证书异常','red'],toolError:['检测异常','red']};
 const reasons={credential:'账密需更新',quota:'额度不足',restricted:'账号不可用'};
 const scenes={healthy:'正常连接',campusOffline:'校园认证掉线',ipv4Failure:'IPv4 出站失败',ipv6Intercepted:'IPv6 尚未关联',badPassword:'主账号密码失效',quota:'主账号额度不足',dns:'DNS 解析异常',wifiDown:'Wi-Fi 断开',rateLimited:'校园认证频控',deviceLimit:'在线设备达到上限',htmlReply:'认证响应格式变化后恢复',unmanagedAccount:'在线账号不在配置列表',authUnavailable:'认证状态无法确认'};
-let state=null,page='overview',editingId=null,policyDirty=false,wifiDirty=false,firstState=true,logFilter='all',snapshotAt=Date.now(),confirmHandler=null;
+let state=null,page='overview',editingId=null,policyDirty=false,wifiDirty=false,logFilter='all',snapshotAt=Date.now(),confirmHandler=null;
 const api=window.bkql;
 function liveState(){return state.preview||state.service.connected;}
 function tag(value){if(!liveState())value=state.mode==='setup'?'notChecked':'unknown';const [name,color]=known[value]||[value||'—',''];return `<span class="tag ${color}">${esc(name)}</span>`;}
@@ -49,21 +49,18 @@ const diagnosisLabels={
   ipv6Unconfirmed:'校园会话在线，原生 IPv6 待确认',
   proxyOnline:'代理路径可访问 IPv6 探针',
   proxyFailed:'原生 IPv6 正常，代理路径探测失败。请检查 dns.ipv6 或节点 IPv6 支持',
-  proxyUnknown:'代理路径未完成。可检查 dns.ipv6 或节点 IPv6 支持',
+  proxyUnknown:'代理路径待确认',proxyDirect:'未使用系统代理',proxyUnreachable:'代理探测未通过',
+  campusOffline:'校园网未登录',campusUnknown:'未确认校园连接',
   conflict:'旧重连任务冲突',inactive:'任务未运行',absent:'未找到任务',unknown:'无法确认',noAddress:'未检查',
 };
-function diagnosisContext(value){
-  const network=value.network;
-  return JSON.stringify([value.preview,value.service.connected,value.service.version,value.service.diagnosticContext,
-    value.settings.interface,network?.interface,network?.ssid,network?.source4,network?.routeOk,network?.link]);
-}
 function expireDiagnosis(){
   if(!connectionResult&&!diagnosisPending)return false;
   diagnosisSequence++;diagnosisPending=false;connectionResult=null;diagnosisExpires=0;
   return true;
 }
-function use(value){if(!value||!value.settings)return;if(firstState)page=value.mv6?.installed?'mv6':!value.settings.ssid?'wifi':page;firstState=false;
-  if(state&&!value.preview&&diagnosisContext(state)!==diagnosisContext(value))expireDiagnosis();
+function use(value){if(!value||!value.settings)return;
+
+  if(state&&state.localNetwork!==value.localNetwork)expireDiagnosis();
   state=value;snapshotAt=Date.now();render();}
 function active(){return liveState()&&state.campus==='online'?state.accounts.find(a=>a.id===state.activeId):null;}
 function accountCaption(account){
@@ -106,10 +103,17 @@ function mv6Page(){
     ? '<div class="detail-row"><span>校园认证</span><span>当前 Wi-Fi 仅巡检</span></div>'
     : `<div class="detail-row"><span>校园登记地址</span><code>${esc(m.boundIpv6||'尚未读取')}</code></div><div class="detail-row"><span>关联尝试 / 恢复次数</span><code>${esc(m.associations??'—')} / ${esc(m.restores??'—')}</code></div><div class="detail-row"><span>认证间隔</span><code>最短 1 小时</code></div>`;
   return heading('IPv6 维护',description,button('mv6-probe','只读检测','refresh','secondary',probeDisabled)+button('mv6-log','查看日志','logs','secondary',m.installed?'':'disabled'))+setup+
-    `<div class="overview-grid"><section class="card connection-card"><div class="row-between"><span class="card-kicker">${wifiOnly?'当前 Wi-Fi':'本机真实网络'}</span><span class="tag ${good?'green':''}">${m.fresh?'已读取后台检测':'等待有效检测'}</span></div><div class="connection-status"><div class="status-mark ${good?'':'warning'}">${icon(good?'check':'info')}</div><div><h2>${esc(m.statusLabel||'本机维护尚未配置')}</h2><p>${good?'公网回显与本机出站地址匹配。':'检测会核对公网回显与本机出站地址。'}HTTPS 证书校验保持开启。</p></div></div><div class="network-path">${wifiOnly?'':`<div class="path-node">IPv4 ${connectivity(m.ipv4Public)}</div><span class="path-line"></span>`}<div class="path-node">IPv6 ${connectivity(m.ipv6Public)}</div></div></section><section class="card controller-card"><div class="row-between"><h3>自动维护</h3><span class="tag ${m.enabled?'green':''}">${m.enabled?'已启用':'已暂停'}</span></div><p class="controller-text">${esc(controllerText)}关闭窗口后继续运行。</p>${button(m.enabled?'mv6-pause':'mv6-resume',m.enabled?'暂停 IPv6 维护':'恢复 IPv6 维护',m.enabled?'pause':'play',m.enabled?'secondary':'primary',m.enabled?disabled:probeDisabled)}<div class="controller-footer"><span>最近检测</span><span>${m.checkedAt?time(m.checkedAt):'尚未检测'}</span></div></section></div>`+
+    `<div class="overview-grid"><section class="card connection-card"><div class="row-between"><span class="card-kicker">${wifiOnly?'当前 Wi-Fi':'本机真实网络'}</span><span class="tag ${good?'green':''}">${m.fresh?'已读取后台检测':'等待有效检测'}</span></div><div class="connection-status"><div class="status-mark ${good?'':'warning'}">${icon(good?'check':'info')}</div><div><h2>${esc(m.statusLabel||'本机维护尚未配置')}</h2><p>${good?'公网回显与本机出站地址匹配。':'检测会核对公网回显与本机出站地址。'}</p></div></div><div class="network-path">${wifiOnly?'':`<div class="path-node">IPv4 ${connectivity(m.ipv4Public)}</div><span class="path-line"></span>`}<div class="path-node">IPv6 ${connectivity(m.ipv6Public)}</div></div></section><section class="card controller-card"><div class="row-between"><h3>自动维护</h3><span class="tag ${m.enabled?'green':''}">${m.enabled?'已启用':'已暂停'}</span></div><p class="controller-text">${esc(controllerText)}关闭窗口后继续运行。</p>${button(m.enabled?'mv6-pause':'mv6-resume',m.enabled?'暂停 IPv6 维护':'恢复 IPv6 维护',m.enabled?'pause':'play',m.enabled?'secondary':'primary',m.enabled?disabled:probeDisabled)}<div class="controller-footer"><span>最近检测</span><span>${m.checkedAt?time(m.checkedAt):'尚未检测'}</span></div></section></div>`+
     `<section class="card network-detail mv6-details"><div class="detail-row"><span>本机出站 IPv6</span><code>${esc(m.targetIpv6||'尚未读取')}</code></div><div class="detail-row"><span>网络接口</span><code>${esc(m.interface||'—')}</code></div>${campusDetails}<div class="detail-row"><span>最近有效检测</span><code>${m.checkedAt?stamp(m.checkedAt):'尚未检测'}</code></div></section>`+
     (wifiOnly?'':`<section class="card mv6-fixed-setting"><label class="switch-row"><div><strong>固定当前校园网 IPv6</strong><p>${win?'使用本机已有的非临时地址，保存目标网卡原配置，再设为手动 IPv6。':'使用本机已有的非临时地址，并将当前 Wi-Fi 网络服务的 IPv6 配置为手动。'}</p></div><input id="mv6-fixed-toggle" type="checkbox" class="switch" aria-label="固定当前校园网 IPv6" ${m.addressMode==='fixed'?'checked':''} ${m.addressMode==='fixed'?disabled:probeDisabled}></label><div class="row-between"><span class="tag ${m.fixedActive?'green':m.addressMode==='fixed'?'orange':''}">${m.addressMode==='fixed'?(m.fixedActive?'固定出站已验证':'固定地址等待验证'):'自动跟随系统出站地址'}</span><code>${esc(m.fixedIpv6||'尚未选择固定地址')}</code></div><p class="mv6-fixed-note">${win?'由已授权的系统后台执行，设置会保留到重启后。':'需要管理员验证，设置会保留到重启后。'}切换其他网络或学校更换前缀时，请关闭固定并恢复自动获取。</p>${m.addressSetting?.status==='pending'?'<p class="mv6-fixed-note">正在等待系统设置完成，请处理已打开的设置窗口。</p>':m.addressSetting?.status==='failed'?'<p class="mv6-fixed-note">上次设置没有完整确认，请查看设置窗口结果；不会据此显示已固定。</p>':''}${m.canRestoreAutomatic&&m.addressMode!=='fixed'?button('mv6-restore-auto','恢复原自动获取设置','refresh','secondary',disabled):''}</section>`)+
-    (wifiOnly?'':`<section class="card mv6-explanation"><h3>当前登录会话与 IPv6</h3><p>校园登记地址可能显示同账号的其他地址。本机外网验证正常时保持连接；本机失效且登记为其他地址时暂停新关联，避免反复抢绑。</p><p>此页控制本机已有的 IPv6 维护。无线配置和校园账号密码登录仍在原有页面独立管理。维护操作不修改系统代理设置。</p></section>`);
+    (wifiOnly?'':`<section class="card mv6-explanation"><h3>当前登录会话与 IPv6</h3><p>校园登记地址可能显示同账号的其他地址。发现其他设备已绑定时，保留原绑定。</p></section>`);
+}
+function ipv6Settings(advancedOpen){
+  const enabled=state.settings.nativeMv6;
+  const status=state.running&&enabled?'维护中':enabled?'等待自动重连启动':'未开启';
+  return heading('IPv6 设置','使用已登录的校园会话自动维护 IPv6。')+
+    `<section class="card form-card ipv6-primary"><div class="row-between"><div><h2>自动维护 IPv6</h2><p>${status}</p></div>${button('toggle-native-mv6',enabled?'关闭自动维护':'开启自动维护',enabled?'pause':'play','secondary',!liveState()?'disabled':'')}</div>${!liveState()?'<p>连接后台后可开启自动维护。</p>':''}</section>`+
+    (state.mv6?.supported||state.forceIPv6?.supported?`<details id="ipv6-advanced" class="card advanced-options" ${advancedOpen?'open':''}><summary>高级选项</summary>${state.mv6?.supported?mv6Page():''}${state.forceIPv6?.supported?force6Page():''}</details>`:'');
 }
 async function configureMv6Address(fixed){
   const win=state.platform==='win32';
@@ -135,7 +139,7 @@ function overview(){
   const a=active(),stats=state.stats[a?.id]||{},good=liveState()&&state.ipv4==='online'&&state.campus==='online';
   const v4=mb(stats.ipv4MB),v6=mb(stats.ipv6MB);
   const reconnect=`<div class="card controller-card"><div class="row-between"><h3>自动重连</h3><span class="tag ${liveState()&&state.running?'green':''}">${liveState()?(state.running?'运行中':'已停止'):'待连接'}</span></div><p class="controller-text">${!liveState()?'请先安装并连接后台服务，再启用自动重连。':state.running?'持续检查校园认证与出网状态。连接异常后先复核，再按认证间隔重新登录。':'开启后自动监测网络。当前账号正常时保持连接，明确不可用才换备用。'}</p>${button(state.running?'stop':'start',state.preview?(state.running?'停止测试监测':'启动测试监测'):(state.running?'停止自动重连':'启动自动重连'),state.running?'pause':'play',state.running?'secondary':'primary',!liveState()||(state.busy&&!state.running)?'disabled':'')}<div class="controller-footer"><span>${state.service.connected?'系统后台独立运行':state.preview?'内部隔离测试':'尚未连接后台服务'}</span><span id="countdown">${state.running?'等待下次检测':'已停止监测'}</span></div></div>`;
-  return heading('网络状态','查看校园网认证、IPv4/IPv6 连通性及账号用量。',button('check','立即检测','refresh','secondary',!liveState()||state.busy?'disabled':'')+button('login','登录一次','link','secondary',!liveState()||state.busy||!state.accounts.some(x=>x.enabled)?'disabled':''))+
+  return heading('概览','查看校园网、IPv6 和账号用量。',button('check','立即检测','refresh','secondary',!liveState()||state.busy?'disabled':'')+button('login','登录一次','link','secondary',!liveState()||state.busy||!state.accounts.some(x=>x.enabled)?'disabled':''))+
     `<div class="overview-grid"><div class="card connection-card"><div class="row-between"><span class="card-kicker">连接状态</span><span class="tag ${good?'green':'blue'}">${good?'最近检测通过':state.busy?'正在检测':'等待有效检测'}</span></div><div class="connection-status"><div class="status-mark ${good?'':state.status==='paused'?'neutral':'warning'}">${icon(good?'check':state.status==='paused'?'wifi':'refresh')}</div><div><h2>${esc(state.statusLabel)}</h2><p>${esc(accountCaption(a))}</p></div></div><div class="network-path"><div class="path-node"><span class="node-icon ${liveState()&&state.network?.link?'ok':''}">${icon('wifi')}</span><span>${esc(state.network?.ssid||state.settings.ssid)}</span></div><span class="path-line"></span><div class="path-node"><span class="node-icon ${liveState()&&state.campus==='online'?'ok':''}">${icon('shield')}</span><span>校园认证</span>${tag(state.campus)}</div><span class="path-line"></span><div class="path-node"><span class="node-icon ${liveState()&&state.ipv6==='online'?'ok':''}">${icon('globe')}</span><span>IPv6</span>${tag(state.ipv6)}</div></div></div>${reconnect}</div>`+
     `<div class="metrics"><div class="card metric"><div class="metric-top">${icon('wallet')}账号余额</div><div class="metric-value">${stats.balance===null||stats.balance===undefined?'—':`<span class="unit">¥</span> ${Number(stats.balance).toFixed(2)}`}</div><div class="metric-caption">${stats.simulated?'模拟数据，仅供功能验证':stats.balance!==null&&stats.balance!==undefined?'校方返回的账号余额':'确认在线账号后查询'}</div></div><div class="card metric"><div class="metric-top">${icon('upload')}IPv4 已用流量</div><div class="metric-value">${v4[0]}<span class="unit">${v4[1]}</span></div><div class="metric-caption">${esc(stats.period||'以校方返回数据为准')}</div></div><div class="card metric"><div class="metric-top">${icon('download')}IPv6 已用流量</div><div class="metric-value">${v6[0]}<span class="unit">${v6[1]}</span></div><div class="metric-caption">${stats.updatedAt?'更新于 '+stamp(stats.updatedAt):'以校方返回数据为准'}</div></div></div>`+
     `<div class="card network-detail"><div class="detail-row"><span>IPv4 公网访问</span>${tag(state.ipv4)}</div><div class="detail-row"><span>网络接口</span><code>${esc(state.network?.interface||'自动识别')}</code></div><div class="detail-row"><span>本机 IPv6 源地址</span><code>${esc(state.network?.source6||'尚未读取')}</code></div><div class="detail-row"><span>上次完成检测</span><code>${time(state.lastCheckedAt)}</code></div></div>`+
@@ -162,19 +166,18 @@ function wifiPage(){
 }
 function toggle(name,title,description){return `<label class="switch-row"><div><strong>${title}</strong><p>${description}</p></div><input type="checkbox" class="switch" name="${name}" ${state.settings[name]?'checked':''}></label>`;}
 function settingsPage(){return heading('重连设置','设置检测频率、认证间隔和开机运行方式。')+
-  `<div class="settings-grid"><form class="card form-card" id="settings-form"><div class="form-section"><h3>网络与自动检测</h3><div class="form-fields"><label class="field"><span>目标 Wi-Fi</span><input name="ssid" value="${esc(state.settings.ssid)}" readonly><small>名称与密码请在“无线网络”页面填写并验证。</small></label><label class="field"><span>网络接口</span><select name="interface"><option value="auto">自动识别 Wi-Fi 接口</option>${(state.network?.interfaces||[{Name:state.network?.interface}]).filter(x=>x.Name).map(x=>`<option value="${esc(x.Name)}" ${x.Name===state.settings.interface?'selected':''}>${esc(x.Name)}</option>`).join('')}</select><small>认证流量须经过所选接口。</small></label>${numberField('checkInterval','正常检测间隔',15,300,'正常连接时的检测频率。')}${numberField('confirmInterval','认证离线复核间隔',3,60,'明确未认证后加快复核。')}${numberField('failureThreshold','连续失败确认次数',2,10,'达到阈值后才允许自动提交。')}${numberField('loginCooldown','两次登录最短间隔',120,1800,'所有账号共用认证间隔，避免连续提交。')}</div></div><div class="form-section"><h3>恢复策略</h3>${toggle('autoWifi','Wi-Fi 断开时自动补连','使用已验证的无线配置补连，不接管其他已连接网络。')}${toggle('nativeMv6','无密码维护 IPv6','默认关闭。检测到现有校园会话后才允许关联当前地址；启用前请暂停旧版 IPv6 维护。')}<div class="form-fields" style="margin-top:14px">${numberField('wifiRetry','Wi-Fi 补连最短间隔',30,600,'避免不断请求切换无线网络。')}${numberField('statsInterval','余额与用量刷新间隔',60,3600,'仅刷新当前已登录账号。')}</div></div><div class="form-section"><div class="row-between"><h3 style="margin:0">开机运行</h3><span class="tag ${state.service.connected?'green':''}">${state.service.connected?'已连接系统后台':'后台服务未连接'}</span></div>${toggle('startOnBoot','开机后自动恢复联网监测','依靠系统后台运行，不依赖登录桌面或打开本界面。安装后台后生效。')}<div class="mode-choice"><strong>${state.platform==='win32'?'Windows SYSTEM 开机任务':'Mac LaunchDaemon 系统后台'}</strong><p>${state.platform==='darwin'?'系统服务已安装且权限可用时，可在未登录桌面阶段运行；FileVault 预启动解锁前不支持运行。':'由 SYSTEM 在开机后运行。旧版重连任务仍在运行时，新版安装器会停止安装，避免两套后台同时提交。'}</p>${button('install-info','安装后台服务','shield','secondary small')}</div></div><div class="settings-save"><button class="button secondary" type="button" data-action="reset-settings">放弃未保存的修改</button><button class="button primary" type="submit">保存设置</button></div></form><aside class="card help-card"><div class="help-icon">${icon('bolt')}</div><h3>自动重连流程</h3><div class="help-step"><b>01</b><div><strong>确认正确网络</strong><p>核对 Wi-Fi、接口和源地址，避免通过其他网络提交账号。</p></div></div><div class="help-step"><b>02</b><div><strong>复核认证与出网</strong><p>连续检测确认异常后，再按配置发起认证。</p></div></div><div class="help-step"><b>03</b><div><strong>一次 IPv4 登录</strong><p>只有明确离线时才提交当前账号，不主动注销当前会话。</p></div></div><div class="help-step"><b>04</b><div><strong>核对恢复结果</strong><p>分别检查校园认证、IPv4 和 IPv6，以账号身份匹配和可信网络连通性为准。</p></div></div><div class="help-divider"></div><h3>关闭窗口与停止监测</h3><p>关闭窗口后，后台服务仍可继续运行。选择“停止全部监测”可保存停止状态，重新打开界面不会自动恢复。</p><div class="help-divider"></div><h3>账号如何保存</h3><p>${state.preview?'隔离测试仅在内存保存配置，退出后清除。':'界面草稿使用系统安全存储。系统后台使用 Windows DPAPI 或 macOS 系统钥匙串，不提供密码明文落盘降级。'}</p></aside></div>`;}
+  `<div class="settings-grid"><form class="card form-card" id="settings-form"><div class="form-section"><h3>网络与自动检测</h3><div class="form-fields"><label class="field"><span>目标 Wi-Fi</span><input name="ssid" value="${esc(state.settings.ssid)}" readonly><small>名称与密码请在“无线网络”页面填写并验证。</small></label><label class="field"><span>网络接口</span><select name="interface"><option value="auto">自动识别 Wi-Fi 接口</option>${(state.network?.interfaces||[{Name:state.network?.interface}]).filter(x=>x.Name).map(x=>`<option value="${esc(x.Name)}" ${x.Name===state.settings.interface?'selected':''}>${esc(x.Name)}</option>`).join('')}</select><small>认证流量须经过所选接口。</small></label>${numberField('checkInterval','正常检测间隔',15,300,'正常连接时的检测频率。')}${numberField('confirmInterval','认证离线复核间隔',3,60,'明确未认证后加快复核。')}${numberField('failureThreshold','连续失败确认次数',2,10,'达到阈值后才允许自动提交。')}${numberField('loginCooldown','两次登录最短间隔',120,1800,'所有账号共用认证间隔，避免连续提交。')}</div></div><div class="form-section"><h3>恢复策略</h3>${toggle('autoWifi','Wi-Fi 断开时自动补连','使用已验证的无线配置补连，不接管其他已连接网络。')}<div class="form-fields" style="margin-top:14px">${numberField('wifiRetry','Wi-Fi 补连最短间隔',30,600,'避免不断请求切换无线网络。')}${numberField('statsInterval','余额与用量刷新间隔',60,3600,'仅刷新当前已登录账号。')}</div></div><div class="form-section"><div class="row-between"><h3 style="margin:0">开机运行</h3><span class="tag ${state.service.connected?'green':''}">${state.service.connected?'已连接系统后台':'后台服务未连接'}</span></div>${toggle('startOnBoot','开机后自动恢复联网监测','依靠系统后台运行，不依赖登录桌面或打开本界面。安装后台后生效。')}<div class="mode-choice"><strong>${state.platform==='win32'?'Windows SYSTEM 开机任务':'Mac LaunchDaemon 系统后台'}</strong><p>${state.platform==='darwin'?'系统服务已安装且权限可用时，可在未登录桌面阶段运行；FileVault 预启动解锁前不支持运行。':'由 SYSTEM 在开机后运行。旧版重连任务仍在运行时，新版安装器会停止安装，避免两套后台同时提交。'}</p>${button('install-info','安装后台服务','shield','secondary small')}</div></div><div class="settings-save"><button class="button secondary" type="button" data-action="reset-settings">放弃未保存的修改</button><button class="button primary" type="submit">保存设置</button></div></form><aside class="card help-card"><div class="help-icon">${icon('bolt')}</div><h3>自动重连流程</h3><div class="help-step"><b>01</b><div><strong>确认正确网络</strong><p>核对 Wi-Fi、接口和源地址，避免通过其他网络提交账号。</p></div></div><div class="help-step"><b>02</b><div><strong>复核认证与出网</strong><p>连续检测确认异常后，再按配置发起认证。</p></div></div><div class="help-step"><b>03</b><div><strong>一次 IPv4 登录</strong><p>只有明确离线时才提交当前账号，不主动注销当前会话。</p></div></div><div class="help-step"><b>04</b><div><strong>核对恢复结果</strong><p>分别检查校园认证、IPv4 和 IPv6，以账号身份匹配和可信网络连通性为准。</p></div></div><div class="help-divider"></div><h3>关闭窗口与停止监测</h3><p>关闭窗口后，后台服务仍可继续运行。选择“停止全部监测”可保存停止状态，重新打开界面不会自动恢复。</p><div class="help-divider"></div><h3>账号如何保存</h3><p>${state.preview?'隔离测试仅在内存保存配置，退出后清除。':'界面草稿使用系统安全存储。系统后台使用 Windows DPAPI 或 macOS 系统钥匙串，不提供密码明文落盘降级。'}</p></aside></div>`;}
 function connectionDiagnosis(){
-  const labels=[['backend','后台'],['public','普通公网'],['resource','ACS Symposium Series · 访问检查'],['legacy','旧重连任务 · BKQL-Reconnect-Boot'],['network','校园出口与原生 IPv6'],['proxy','系统代理路径']];
+  const labels=[['public','普通公网'],['network','校园网出口'],['native','原生 IPv6'],['proxy','系统代理路径']];
   const rows=labels.map(([key,label])=>{
     const item=connectionResult?.[key];
-    const stateLabel=item?.state==='unsupported'&&key==='legacy'?'不适用':
-      item?.state==='unavailable'&&key==='backend'?'后台未连接':diagnosisLabels[item?.state]||'未检查';
-    const details=[key==='backend'&&item?'桌面 · 本机控制通道':item?.state==='unsupported'?'':item?.source,
-      item?.family?'IPv'+item.family:null,item?.state==='conflict'?'请手动核对任务':null,item?.httpStatus?'HTTP '+item.httpStatus:null,
+    const stateLabel=diagnosisLabels[item?.state]||'未检查';
+    const details=[item?.source,
+      item?.family?'IPv'+item.family:null,item?.httpStatus?'HTTP '+item.httpStatus:null,
       item?.checkedAt?new Date(item.checkedAt).toLocaleString('zh-CN',{hour12:false,timeZoneName:'short'}):null].filter(Boolean).join(' · ');
     return `<div class="detail-row"><span>${label}</span><div><strong>${esc(stateLabel)}</strong>${details?`<small>${esc(details)}</small>`:''}</div></div>`;
   }).join('');
-  return `<section class="card connection-diagnosis" aria-label="连接诊断"><div class="row-between"><h2>连接诊断</h2>${button('connection-diagnostics',diagnosisPending?'检查中…':'开始检查','refresh','secondary',diagnosisPending?'disabled':'')}</div><div aria-live="polite">${rows}</div></section>`;
+  return `<section class="card connection-diagnosis" aria-label="连接诊断"><div class="row-between"><h2>连接诊断</h2>${button('connection-diagnostics',diagnosisPending?'检查中…':'开始检查','refresh','secondary',diagnosisPending?'disabled':'')}</div><div aria-live="polite">${connectionResult?.changed?'<p>网络已变化，请重新检查。</p>':connectionResult?.failed?'<p>检查未完成，请重试。</p>':''}${rows}</div></section>`;
 }
 async function refreshConnectionDiagnosis(){
   if(diagnosisPending)return;
@@ -183,18 +186,18 @@ async function refreshConnectionDiagnosis(){
   try{
     const result=await api.invoke('connectionDiagnostics',{});
     if(sequence!==diagnosisSequence)return;
-    if(!state.preview&&result.context&&state.service.diagnosticContext&&result.context!==state.service.diagnosticContext)return;
-    connectionResult=result;diagnosisExpires=performance.now()+60000;
+
+    connectionResult=result.context&&state.localNetwork&&result.context!==state.localNetwork?{changed:true}:result;diagnosisExpires=performance.now()+60000;
   }catch{
     if(sequence===diagnosisSequence){
-      connectionResult={backend:{state:'failed',checkedAt:Date.now()}};diagnosisExpires=performance.now()+60000;
+      connectionResult={failed:true};diagnosisExpires=performance.now()+60000;
     }
   }finally{
     if(sequence===diagnosisSequence){diagnosisPending=false;render();}
   }
 }
-function diagnostics(){return heading('运行日志','查看检测、认证及恢复记录，支持导出脱敏诊断文件。',button('open-logs','日志目录','folder')+button('export','导出脱敏诊断','download','primary'))+
-  connectionDiagnosis()+`<div class="diagnostic-cards"><div class="card diagnostic-mini"><span>当前运行环境</span><strong>${state.preview?'内部隔离测试':state.service.connected?'系统后台':'本机配置'}</strong><small>${state.preview?'测试数据 · 不提交校园认证':state.service.connected?'与界面分开运行':'尚未连接后台服务'}</small></div><div class="card diagnostic-mini"><span>最近检测完成</span><strong>${time(state.lastCheckedAt)}</strong><small>每次检测完成后更新时间</small></div><div class="card diagnostic-mini"><span>最近登录提交</span><strong>${state.lastLoginAt?time(state.lastLoginAt):'尚未提交'}</strong><small>单次提交后先观察恢复结果</small></div></div><div class="logs-toolbar">${[['all','全部'],['info','一般'],['success','恢复'],['warning','需关注']].map(([key,name])=>`<button class="filter-button ${logFilter===key?'active':''}" data-filter="${key}">${name}</button>`).join('')}<span class="tag">最近 ${state.logs.length} 条</span></div><div class="card logs-card full-events">${eventRows(true)}</div><div class="safety-note">${icon('lock')}诊断导出不包含密码、账号全文、余额或流量账单，也不保存认证响应原文。</div>`+simulation();}
+function diagnostics(){return heading('诊断与日志','检查本机连接，查看最近的运行记录。',button('open-logs','日志目录','folder')+button('export','导出脱敏诊断','download','primary'))+
+  connectionDiagnosis()+`<div class="logs-toolbar">${[['all','全部'],['info','一般'],['success','恢复'],['warning','需关注']].map(([key,name])=>`<button class="filter-button ${logFilter===key?'active':''}" data-filter="${key}">${name}</button>`).join('')}<span class="tag">最近 ${state.logs.length} 条</span></div><div class="card logs-card full-events">${eventRows(true)}</div>`+simulation();}
 
 function force6Page(){
   const status=state.forceIPv6;
@@ -234,23 +237,26 @@ document.addEventListener('change',async event=>{
 
 function render(){
   if(!state)return;
-  $('#page-label').textContent=labels[page];$('#account-count').textContent=state.accounts.length;
+  $('#page-label').textContent=labels[page];
   $('#mode-label').textContent=state.preview?'内部隔离测试':state.service.connected?'系统后台':'待连接后台';$('#sidebar-mode').textContent=state.preview?'内部隔离测试':state.service.connected?'后台服务已连接':'后台服务未连接';
   $('#platform-label').textContent=state.platform==='darwin'?'macOS · Apple 芯片':state.platform==='win32'?'Windows · 64 位':'本地界面预览';
   $('#switch-mode').innerHTML='连接后台服务'+icon('arrow');$('#switch-mode').hidden=state.preview||state.service.connected;
   const banner=$('#mode-banner');banner.className='mode-banner'+(state.service.connected?' system':' disconnected');
-  banner.innerHTML=state.preview?`${icon('flask')}<div><strong>内部隔离测试</strong><span>当前为开发测试数据，不提交校园认证。</span></div>`:state.service.connected?`${icon('shield')}<div><strong>后台服务已连接</strong><span>关闭窗口后仍继续运行。需要停止时，请选择“停止全部监测”。</span></div>`:`${icon('info')}<div><strong>${state.mode==='setup'?'后台服务未连接':'后台服务连接中断'}</strong><span>${state.mode==='setup'?'请在重连设置安装并连接后台服务，再验证无线网络并启用自动重连。':'当前网络、账号及用量尚未确认，请重新连接后台服务。'}</span></div>`;
-  $('#force6-nav').hidden=!state.forceIPv6?.supported;
-  $('#mv6-nav').hidden=!state.mv6?.supported;
-  if(page==='mv6'){
-    const m=state.mv6||{};$('#mode-label').textContent='本机 IPv6 维护';$('#sidebar-mode').textContent=m.installed?(m.enabled?'IPv6 维护已启用':'IPv6 维护已暂停'):'IPv6 维护未配置';$('#switch-mode').hidden=true;
-    banner.className='mode-banner'+(m.fresh?' system':' disconnected');
-    banner.innerHTML=`${icon('shield')}<div><strong>当前校园会话 · 免密码维护</strong><span>${!m.installed?(state.platform==='win32'?'请安装并连接新版系统后台。':'此 Mac 尚未配置独立 IPv6 维护。'):state.platform==='win32'&&!m.configured?'请先识别当前校园会话，免密码维护默认关闭。':!m.enabled?'IPv6 维护已暂停。当前网络保持连接，可在此恢复维护。':m.fresh?'本机维护状态已更新。关闭界面不影响后台；“停止全部监测”也会暂停 IPv6 维护。':'本机后台状态待确认，可先执行只读检测。'}</span></div>`;
-  }
-  document.querySelectorAll('.nav-item').forEach(el=>el.classList.toggle('active',el.dataset.page===page));
+  banner.innerHTML=state.preview?`${icon('flask')}<div><strong>内部隔离测试</strong><span>当前为开发测试数据，不提交校园认证。</span></div>`:state.service.connected?`${icon('shield')}<div><strong>后台服务已连接</strong><span>关闭窗口后继续运行。</span></div>`:`${icon('info')}<div><strong>${state.mode==='setup'?'后台服务未连接':'后台服务连接中断'}</strong><span>${state.mode==='setup'?'自动重连需要连接后台。':'可重新连接后台。'}</span></div>`;
+  const accountPage=['wifi','accounts','settings'].includes(page);
+  document.querySelectorAll('.nav-item').forEach(el=>el.classList.toggle('active',
+    el.dataset.page===(accountPage?'accounts':page)));
   if((page==='settings'&&policyDirty)||(page==='wifi'&&wifiDirty))return;
-  $('#view').innerHTML=page==='force6'?force6Page():page==='mv6'?mv6Page():page==='overview'?overview():page==='wifi'?wifiPage():page==='accounts'?accounts():page==='settings'?settingsPage():diagnostics();
-  $('#version-label').textContent='v'+state.version+(state.mv6?.supported?' · MV6 本机版':'');hydrate();countdown();
+  const advancedOpen=Boolean($('#ipv6-advanced')?.open);
+  const tabs=accountPage?`<div class="section-tabs" aria-label="账号与重连选项">${[
+    ['accounts','校园网账号'],['wifi','目标 Wi-Fi'],['settings','自动重连和开机'],
+  ].map(([key,label])=>`<button class="button ${page===key?'primary':'secondary'}" data-page="${key}">${label}</button>`).join('')}</div>`:'';
+  $('#view').innerHTML=tabs+(page==='mv6'?ipv6Settings(advancedOpen):page==='overview'?overview():page==='wifi'?wifiPage():page==='accounts'?accounts():page==='settings'?settingsPage():diagnostics());
+  $('#version-label').textContent='v'+state.version;
+  const update=$('#update-note');
+  update.hidden=!state.update;
+  update.innerHTML=state.update?`<strong>新版 v${esc(state.update.version)}</strong>${state.update.summary?`<small>${esc(state.update.summary)}</small>`:''}${button('open-update','前往下载','download','secondary small')}`:'';
+  hydrate();countdown();
 }
 function hydrate(){document.querySelectorAll('[data-icon]').forEach(el=>{if(!el.firstElementChild)el.innerHTML=icon(el.dataset.icon);});}
 function countdown(){if(!state)return;const el=$('#countdown');if(!el)return;const now=state.time+(Date.now()-snapshotAt)*(state.preview?10:1);const remaining=Math.max(0,Math.ceil(((state.nextCheckAt||now)-now)/1000));el.textContent=!liveState()?'等待连接后台服务':state.running?(state.busy?'正在检测…':`下次检查 ${remaining} 秒`):'已停止监测';}
@@ -278,6 +284,20 @@ document.addEventListener('click',async event=>{
   const action=target.dataset.action,id=target.dataset.id;
   if(action==='connection-diagnostics'){await refreshConnectionDiagnosis();return;}
   try{
+    if(action==='check-update'){
+      target.disabled=true;
+      try{
+        const result=await invoke('checkUpdates');
+        if(result.state!=='available')toast(result.state==='current'?'当前无需更新':'暂时无法检查更新');
+      }finally{target.disabled=false;}
+      return;
+    }
+    if(action==='open-update'){await invoke('openUpdate');return;}
+    if(action==='toggle-native-mv6'){
+      target.disabled=true;
+      try{use(await invoke('settings',{nativeMv6:!state.settings.nativeMv6}));}finally{target.disabled=false;}
+      return;
+    }
     if(action.startsWith('force6-')){
       const command=action.slice('force6-'.length);
       const apply=async()=>{
@@ -354,7 +374,7 @@ document.addEventListener('submit',async event=>{
   if(event.target.id==='settings-form'){
     const f=event.target.elements;const patch={};
     for(const key of ['checkInterval','confirmInterval','failureThreshold','loginCooldown','wifiRetry','statsInterval'])patch[key]=Number(f[key].value);
-    for(const key of ['autoWifi','nativeMv6','startOnBoot'])patch[key]=f[key].checked;
+    for(const key of ['autoWifi','startOnBoot'])patch[key]=f[key].checked;
     patch.interface=f.interface.value;
     try{const value=await invoke('settings',patch);policyDirty=false;use(value);toast(state.preview?'内部测试配置已保存。':state.service.connected?'后台服务配置已保存。':'本机配置已保存，连接后台服务后可导入并启用。');}catch{}
   }

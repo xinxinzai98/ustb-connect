@@ -3,7 +3,9 @@ const {app,BrowserWindow,ipcMain,Menu,Tray,nativeImage,dialog,shell,safeStorage,
 const path=require('node:path');const fs=require('node:fs');
 const {Engine,SimulationTransport}=require('./engine.cjs');
 const {DraftStore}=require('./store.cjs');const {dispatch,call,METHODS,stopMonitoring}=require('./control.cjs');
-const {desktopDiagnosis,proxyFinding}=require('./connection-diagnostics.cjs');
+const {diagnosticContext,localDiagnosis,proxyFinding}=require('./connection-diagnostics.cjs');
+const {CampusTransport}=require('./transport.cjs');
+const {checkUpdates}=require('./check-updates.cjs');
 const installer=require('./installer.cjs');
 const {publicError,STATUSES}=require('./model.cjs');
 const {trayInformation}=require('./tray.cjs');
@@ -24,12 +26,19 @@ const forceIPv6=preview?new ForceIPv6({platform:'preview'}):process.platform==='
   :new ForceIPv6({root:app.getPath('userData')});
 const assets=path.join(__dirname,'..','assets');
 let window,tray,engine,store,trayMetrics;let mode=preview?'simulation':'setup',lastSnapshot=null,quitting=false;let systemConnected=false,serviceSeen=false,systemRunning=null,serviceVersion=null,serviceDiagnosticContext=null;
-let diagnosis=null;
+let diagnosis=null,updateRequest=null,updateResult=null;
+function refreshUpdate(){
+  if(preview)return Promise.resolve({state:'current'});
+  updateRequest ||= checkUpdates(app.getVersion()).then(result=>{
+    updateResult=result;return result;
+  }).finally(()=>{updateRequest=null;});
+  return updateRequest;
+}
 
-const extraMethods=new Set(['connectionDiagnostics','loadDemo','setScene','setMode','installationInfo','installBackend','importAccounts','exportDiagnostics','openLogFolder','syncDraft','stopAll','mv6Command','mv6OpenLog','mv6AddressOptions','mv6SetAddressMode','mv6EnrollSession','mv6AssociateOnce','forceIPv6']);
+const extraMethods=new Set(['connectionDiagnostics','checkUpdates','openUpdate','loadDemo','setScene','setMode','installationInfo','installBackend','importAccounts','exportDiagnostics','openLogFolder','syncDraft','stopAll','mv6Command','mv6OpenLog','mv6AddressOptions','mv6SetAddressMode','mv6EnrollSession','mv6AssociateOnce','forceIPv6']);
 function presentation(snapshot){return {...desktopSnapshot(snapshot,{mode,connected:systemConnected,preview}),platform:process.platform,arch:process.arch,version:app.getVersion(),statusLabels:STATUSES,preview,mv6:mv6.snapshot(),forceIPv6:forceIPv6.snapshot(),
   service:{connected:systemConnected,known:serviceSeen,running:systemRunning,version:serviceVersion,compatible:serviceVersion===app.getVersion(),diagnosticContext:systemConnected?serviceDiagnosticContext:null,mode,installed:serviceSeen,kind:process.platform==='win32'?'SYSTEM 开机任务':'macOS LaunchDaemon'},
-  mode,...(preview?{simulationScene:engine.transport.scene||'healthy',ui:{tray:trayMetrics}}:{})};}
+  mode,localNetwork:preview?null:diagnosticContext(),update:updateResult?.state==='available'?{version:updateResult.version,summary:updateResult.summary}:null,...(preview?{simulationScene:engine.transport.scene||'healthy',ui:{tray:trayMetrics}}:{})};}
 function publish(snapshot){lastSnapshot=presentation(snapshot);window?.webContents.send('bkql:state',lastSnapshot);return lastSnapshot;}
 function observedService(value){serviceVersion=value.version||'legacy';systemConnected=value.version===app.getVersion()&&value.mode!=='simulation';serviceSeen=true;serviceDiagnosticContext=value.diagnosticContext||null;systemRunning=systemConnected?value.running:null;mv6.observed?.(value,systemConnected);return value;}
 async function status(){if(mode==='system'){try{return publish(observedService(await call('status')));}catch{systemConnected=false;systemRunning=null;mv6.disconnected?.();return publish(lastSnapshot||engine.snapshot());}}return publish(engine.snapshot());}
@@ -94,10 +103,19 @@ function makeTray(){
 async function handle(method,body){
   if(!METHODS.has(method)&&!extraMethods.has(method))throw new Error('操作不支持');
   if(method==='status')return status();
+  if(method==='checkUpdates'){
+    const result=await refreshUpdate();
+    if(result.state==='available')publish(lastSnapshot||engine.snapshot());
+    return {state:result.state};
+  }
+  if(method==='openUpdate'){
+    if(updateResult?.state==='available')await shell.openExternal(updateResult.url);
+    return;
+  }
   if(method==='connectionDiagnostics'){
     if(Object.keys(body).length)throw new Error('连接诊断不接受参数');
     if(diagnosis)throw new Error('已有连接诊断正在执行');
-    diagnosis=desktopDiagnosis({preview,call,version:app.getVersion(),
+    diagnosis=localDiagnosis({preview,transport:preview?null:new CampusTransport(),policy:lastSnapshot?.settings||engine.policy,
       proxy:()=>proxyFinding({resolveProxy:url=>session.defaultSession.resolveProxy(url),fetch:net.fetch})}).finally(()=>{diagnosis=null;});
     return diagnosis;
   }
@@ -204,6 +222,7 @@ else{
       {label:'窗口',submenu:[{role:'minimize'},{label:'显示主窗口',click:show}]}
     ]));
     makeWindow();makeTray();
+    void refreshUpdate().then(result=>{if(result.state==='available')publish(lastSnapshot||engine.snapshot());});
     if(preview)await demo();
     else if(require('./platform.cjs').connectionInfo()){
       try{const value=observedService(await call('status'));if(systemConnected){mode='system';publish(value);}else publish(engine.snapshot());}catch{publish(engine.snapshot());}

@@ -6,7 +6,8 @@ async (page) => {
   if(initial.platform==='darwin')verify(initial.ui.tray.size.width===16&&initial.ui.tray.scales.includes(2)&&initial.ui.tray.template,'Mac 菜单栏图标按 16 点和 Retina 双倍率模板加载');
   const idle=()=>page.waitForFunction(async()=>!(await window.bkql.invoke('status')).busy);
   if((await status()).running){await page.locator('[data-page=overview]').click();await page.locator('button[data-action=stop]').click();}
-  await page.locator('[data-page=wifi]').click();
+  await page.locator('nav [data-page=accounts]').click();
+  await page.locator('.section-tabs [data-page=wifi]').click();
   await page.locator('#wifi-form [name=ssid]').fill('Friends Wi-Fi');
   await page.locator('#wifi-form [name=security]').selectOption('wpa2');
   await page.locator('#wifi-form [name=password]').fill('DEMO-ONLY-WIFI-wrong');
@@ -21,7 +22,7 @@ async (page) => {
   verify(await page.locator('#wifi-form [name=password]').inputValue()==='','保存后的无线密码不回填');
   verify(!JSON.stringify(await status()).includes('DEMO-ONLY-WIFI-CORRECT'),'无线密码不进入状态接口');
   await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:'output/playwright/wifi.png'});
-  await page.locator('[data-page=accounts]').click();
+  await page.locator('nav [data-page=accounts]').click();
   if(!(await page.locator('#account-dialog').isVisible()))await page.getByTitle('编辑账号').first().click();
   if(await page.locator('#account-dialog').isVisible()){
     verify(await page.locator('#account-form [name=password]').inputValue()==='','编辑账号不回填已保存密码');
@@ -29,7 +30,7 @@ async (page) => {
     await page.getByRole('button',{name:'保存账号',exact:true}).click();
     await page.waitForFunction(()=>!document.querySelector('#account-dialog').open);
   }
-  await page.locator('[data-page=accounts]').click();
+  await page.locator('nav [data-page=accounts]').click();
   verify((await status()).accounts[0].label.includes('可编辑'),'账号备注已保存');
   await page.getByRole('button',{name:'添加账号',exact:true}).click();
   await page.locator('#account-form [name=label]').fill('临时演练账号');
@@ -79,15 +80,34 @@ async (page) => {
   const beforeDiagnosis=await status();
   await page.getByRole('button',{name:'开始检查',exact:true}).click();
   const diagnosis=page.getByRole('region',{name:'连接诊断'});
-  await diagnosis.getByText('隔离预览 · 模拟结果',{exact:true}).waitFor();
+  await diagnosis.getByText('未使用系统代理',{exact:true}).waitFor();
   const resultText=await diagnosis.innerText();
-  verify(resultText.includes('HTTP 200')&&resultText.includes('HTTP 403')&&resultText.includes('IPv4'),'隔离诊断独立显示公网成功和 ACS 拒绝');
+  verify(resultText.includes('HTTP 200')&&resultText.includes('校园网出口')&&resultText.includes('原生 IPv6')&&resultText.includes('未使用系统代理')&&!resultText.includes('ACS'),'隔离诊断只显示四项通用结果');
   const afterDiagnosis=await status();
   verify(afterDiagnosis.lastLoginAt===beforeDiagnosis.lastLoginAt&&afterDiagnosis.logs.length===beforeDiagnosis.logs.length,'连接诊断不触发模拟认证或写入引擎日志');
   for(const width of [1240,1020]){
     await page.setViewportSize({width,height:720});
     verify(await diagnosis.evaluate(el=>el.scrollWidth<=el.clientWidth&&document.documentElement.scrollWidth<=innerWidth),`诊断页 ${width}px 无横向溢出`);
   }
+  verify(await page.locator('nav .nav-item').count()===4,'主导航保留四个入口');
+  await page.locator('nav [data-page=mv6]').click();
+  await page.getByRole('heading',{name:'自动维护 IPv6'}).waitFor();
+  await page.getByRole('button',{name:'开启自动维护',exact:true}).click();
+  await page.getByRole('button',{name:'关闭自动维护',exact:true}).waitFor();
+  await page.getByRole('button',{name:'关闭自动维护',exact:true}).click();
+  await page.getByRole('button',{name:'开启自动维护',exact:true}).waitFor();
+  for(const width of [1240,1020]){
+    await page.setViewportSize({width,height:720});
+    for(const key of ['overview','accounts','mv6','diagnostics']){
+      await page.locator(`nav [data-page=${key}]`).click();
+      verify(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${key} ${width}px 无横向溢出`);
+    }
+  }
+  verify((await page.locator('#version-label').innerText())==='v'+initial.version,'版本号使用简洁显示');
+
+  await page.locator('[data-action=check-update]').click();
+  await page.getByText('当前无需更新',{exact:true}).waitFor();
+  await page.locator('nav [data-page=diagnostics]').click();
   await page.screenshot({path:'output/playwright/logs.png',fullPage:true});
   await page.locator('#switch-mode').waitFor({state:'hidden'});
   const previewStatus=await status();

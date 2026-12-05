@@ -23,7 +23,7 @@
 | 普通公网可达，指定资源失败 | 模拟公网探测成功与指定资源探测失败，确认界面分别显示两个结果，保留失败所属目标，不触发重连。 |
 | 已有旧任务冲突 | 模拟检测到已有旧任务，确认界面提示冲突并指引人工处理，旧任务、凭据和服务状态保持原样。 |
 
-当前基线已通过现有 Node 测试及离线 Chromium 渲染检查。后者使用 IPC 桩验证预览中的后台连接入口隐藏、模拟状态、窗口布局和页面异常检查。桌面与系统后台源码已对齐到 `1.1.0-beta.5`。兼容重连与独立网关分流源码已迁入，连接诊断已通过本机回环和隔离 Chromium 验证。公网和固定 ACS 入口使用 IPv4，ACS 结果仅验证访问响应，Windows 旧任务查询限于 `BKQL-Reconnect-Boot`。完整 Electron 流程及四条目标环境验收待执行。
+当前基线已通过现有 Node 测试及离线 Chromium 渲染检查。后者使用 IPC 桩验证预览中的后台连接入口隐藏、模拟状态、窗口布局和页面异常检查。桌面与系统后台源码已对齐到 `1.1.0-beta.6`。兼容重连与独立网关分流源码已迁入，连接诊断已通过本机回环和隔离 Chromium 验证。公网和固定 ACS 入口使用 IPv4，ACS 结果仅验证访问响应，Windows 旧任务查询限于 `BKQL-Reconnect-Boot`。完整 Electron 流程及四条目标环境验收待执行。
 
 ## 桌面开发入口
 
@@ -39,7 +39,7 @@
 | `npm run package -- --mac --arm64` | 在 macOS 上生成 Apple silicon ZIP。打包前用 Apple Command Line Tools 编译 CoreWLAN 助手，打包后校验最终 ZIP 签名 |
 | `node scripts/verify-release.cjs` | 在 macOS 上核对已生成的两平台构建及源码哈希、架构和图标，并运行现有单元测试 |
 
-打包命令使用 `--publish never`，默认输出目录由 `package.json` 指定，当前为仓库外的 `../outputs/USTB-Connect-v1.1.0-beta.5`。
+打包命令使用 `--publish never`，默认输出目录由 `package.json` 指定，当前为仓库外的 `../outputs/USTB-Connect-v1.1.0-beta.6`。
 
 ## 验收
 
@@ -59,3 +59,8 @@
 - 两端共用无密码 IPv6 维护。新开关默认关闭，旧 IPv6 补认证开关不会自动迁入。关联提交前持久化限次，成功后只认领已复测通过的地址。已持有的地址轮换后，可在会话未变且退避结束时重新关联。未知绑定、受保护地址或会话变化时留待人工确认。
 - 新路径无需现场路由器或网段登记。旧固定地址工具和可选网关模块仍按原说明使用；请勿与通用维护同时启用。诊断代理路径使用独立直连探测作对照，代理配置含 DIRECT 回退时标为无法确认。
 - Windows 原生 Task Scheduler、IP 路由及系统代理，macOS LaunchDaemon、休眠唤醒和临时地址切换，校园解析与关联网页均需设备验收。本轮 112 项 Node 测试及隔离 Chromium 预览通过，发行包及上述原生流程尚待验收。
+
+
+## 标签与正式产物
+
+开发分支构建只上传 Actions Artifacts。准备正式分发时，在完成签名、公证和真机验收后，再为单独的发布作业配置 `push.tags: ['v*']`，仅在标签作业授予 `contents: write`，并校验标签与 `package.json` 版本一致。复用双平台测试和打包步骤，把 DMG、ZIP 与 NSIS 安装包附到对应 GitHub Release。桌面更新检查读取该仓库的最新正式 Release。
